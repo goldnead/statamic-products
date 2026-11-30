@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.17.2 — 2026-11-30
+## 1.18.0 — 2026-11-30
+
+Minor because the model now refuses to change the handle of a sold product (a save that bypasses the controller used to be able to), and because `ProductsController::update()` and `destroy()` (and the same actions for accesses) now take the id instead of a bound model, so a product of another brand answers 404.
 
 ### Fixed
 
