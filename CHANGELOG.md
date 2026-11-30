@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.18.0 — 2026-11-30
+
+Minor because the model now refuses to change the handle of a sold product (a save that bypasses the controller used to be able to), and because `ProductsController::update()` and `destroy()` (and the same actions for accesses) now take the id instead of a bound model, so a product of another brand answers 404.
 
 ### Fixed
 
@@ -11,6 +13,10 @@
 ### Changed
 
 - The Control Panel product page (`/cp/utilities/products/{product}`) and access page (`/cp/utilities/product-accesses/{access}`) now ask the setup guard of `goldnead/statamic-brand-context` 1.27 or newer first: on a database whose migrations have not run they show the same setup screen as the listings instead of an HTTP 500. brand-context stays optional (`suggest`); without it, or with an older version, the pages behave as before. No migration, no new config key.
+- A sold product's handle is frozen on the model as well, not only in the form: a save outside the Control Panel (command, seeder, code) that changes the handle of a sold product now throws a validation error.
+- Products and accesses whose target could not be checked are counted apart from those whose target is missing. The listings show a second banner for them (`dangling_unknowable_banner`, `access_unknowable_banner`) instead of showing no warning.
+
+### Upgrading: no migration, no new config key, Control-Panel bundle unchanged.
 
 ## 1.17.1 — 2026-11-16
 
