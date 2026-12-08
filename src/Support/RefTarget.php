@@ -2,6 +2,7 @@
 
 namespace Goldnead\StatamicProducts\Support;
 
+use Goldnead\StatamicBooking\Models\EventType;
 use Goldnead\StatamicProducts\Models\Access;
 use Goldnead\StatamicProducts\Models\Product;
 use Illuminate\Support\Facades\DB;
@@ -87,22 +88,9 @@ final class RefTarget
 
         self::primeEvents(array_keys($wanted[Product::TYPE_EVENT] ?? []));
 
-        // **Entries, collections and booking funnels are deliberately not
-        // batched**, and that is a decision rather than an omission.
-        //
-        // All three already answer from memory: Statamic keeps entries and
-        // collections in the Stache, and booking funnels are a config array.
-        // The per-request memo in `for()` collapses repeats on top of that, so
-        // a page of twenty-five products asks for twenty-five *distinct*
-        // pointers at most.
-        //
-        // What batching them would cost is worse than what it saves.
-        // `Statamic\Contracts\Entries\QueryBuilder` is an **empty interface**
-        // — like the `Entry` contract beside it — so `query()->whereIn(...)`
-        // cannot be typed at all; `statamic-funnels` does it and has carried an
-        // unresolved static-analysis error there ever since. The thing that was
-        // genuinely a query per row is `Schema::hasTable('events')`, and that
-        // one is memoised.
+        // Entries and collections are served by the Stache. Configured booking
+        // endpoints are already in memory, and native event types use the
+        // single-reference lookup with the same per-request memo.
     }
 
     /** Between requests, and between tests. */
@@ -413,21 +401,15 @@ final class RefTarget
     }
 
     /**
-     * A booking funnel in `goldnead/statamic-booking`.
-     *
-     * **Not a bookable thing, and that is worth saying out loud.** That addon
-     * records bookings that already happened; it has no catalogue of event
-     * types to point at. Its `endpoints` config is the nearest thing that
-     * exists — one entry per funnel, with a handle that is "part of your setup
-     * the moment the first booking arrives".
-     *
-     * So a sessions product points at the funnel a session is booked through,
-     * not at a session. Turning a package of sessions into a credit balance
-     * that a booking draws down is a separate piece of work with its own
-     * decisions, and it is not this one.
+     * A session product points to a native event type or a configured Cal.com
+     * endpoint in `goldnead/statamic-booking`.
      */
     private static function bookingEndpoint(string $ref): self
     {
+        if (str_starts_with($ref, 'native:')) {
+            return self::nativeEventType(substr($ref, strlen('native:')));
+        }
+
         if (! class_exists('\Goldnead\StatamicBooking\Models\Booking')) {
             return new self(self::UNKNOWABLE);
         }
@@ -448,6 +430,27 @@ final class RefTarget
         $label = $endpoints[$ref]['label'] ?? null;
 
         return new self(self::RESOLVED, is_string($label) && $label !== '' ? $label : $ref);
+    }
+
+    private static function nativeEventType(string $handle): self
+    {
+        $model = EventType::class;
+
+        if (! class_exists($model)) {
+            return new self(self::UNKNOWABLE);
+        }
+
+        $eventType = new $model;
+
+        if (! $eventType->getConnection()->getSchemaBuilder()->hasTable($eventType->getTable())) {
+            return new self(self::UNKNOWABLE);
+        }
+
+        $title = $eventType->newQuery()->where('handle', $handle)->value('title');
+
+        return $title === null
+            ? new self(self::MISSING)
+            : new self(self::RESOLVED, (string) $title);
     }
 
     public function isMissing(): bool

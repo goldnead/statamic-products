@@ -57,7 +57,7 @@ class Product extends Model
     /** A live date: workshop, concert, webinar. Points at a `statamic-events` uuid. */
     public const TYPE_EVENT = 'event';
 
-    /** A package of sessions. Points at a `statamic-booking` funnel handle. */
+    /** A package of sessions. Points at a `statamic-booking` event type or endpoint. */
     public const TYPE_SESSIONS = 'sessions';
 
     /** A programme with a start, an end and a group. Points at a Statamic entry. */
