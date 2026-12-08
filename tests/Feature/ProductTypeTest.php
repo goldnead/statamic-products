@@ -8,6 +8,7 @@ use Goldnead\StatamicPayments\Support\Catalogue;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Support\RefTarget;
 use Goldnead\StatamicProducts\Tests\TestCase;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Inertia\Testing\AssertableInertia;
@@ -322,6 +323,62 @@ class ProductTypeTest extends TestCase
         $target = $this->produkt(['type' => Product::TYPE_SESSIONS, 'ref' => 'abgeschafft'])->refTarget();
 
         $this->assertTrue($target->isMissing());
+    }
+
+    #[Test]
+    public function native_booking_pointers_resolve_to_titles_for_active_and_inactive_event_types(): void
+    {
+        $this->createNativeEventTypesTable();
+
+        DB::table('studio_bookings_event_types')->insert([
+            ['handle' => 'einzelstunde', 'title' => 'Einzelstunde', 'active' => true],
+            ['handle' => 'gruppenstunde', 'title' => 'Gruppenstunde', 'active' => false],
+        ]);
+
+        foreach (['einzelstunde' => 'Einzelstunde', 'gruppenstunde' => 'Gruppenstunde'] as $handle => $title) {
+            $target = $this->produkt([
+                'handle' => $handle,
+                'type' => Product::TYPE_SESSIONS,
+                'ref' => 'native:'.$handle,
+            ])->refTarget();
+
+            $this->assertSame(RefTarget::RESOLVED, $target->state);
+            $this->assertSame($title, $target->label);
+        }
+    }
+
+    #[Test]
+    public function a_native_booking_pointer_for_an_unknown_handle_is_missing(): void
+    {
+        $this->createNativeEventTypesTable();
+
+        $target = $this->produkt(['type' => Product::TYPE_SESSIONS, 'ref' => 'native:unbekannt'])->refTarget();
+
+        $this->assertTrue($target->isMissing());
+    }
+
+    #[Test]
+    public function a_native_booking_pointer_is_unknowable_before_the_event_types_table_exists(): void
+    {
+        require_once __DIR__.'/../Fakes/booking-event-type.php';
+
+        $target = $this->produkt(['type' => Product::TYPE_SESSIONS, 'ref' => 'native:einzelstunde'])->refTarget();
+
+        $this->assertSame(RefTarget::UNKNOWABLE, $target->state);
+    }
+
+    private function createNativeEventTypesTable(): void
+    {
+        require_once __DIR__.'/../Fakes/booking-event-type.php';
+
+        config(['statamic-booking.table' => 'studio_bookings']);
+
+        Schema::create('studio_bookings_event_types', function (Blueprint $table): void {
+            $table->id();
+            $table->string('handle')->unique();
+            $table->string('title');
+            $table->boolean('active');
+        });
     }
 
     #[Test]
