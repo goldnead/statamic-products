@@ -2,7 +2,6 @@
 
 namespace Goldnead\StatamicProducts\Support;
 
-use Goldnead\StatamicBooking\Models\EventType;
 use Goldnead\StatamicProducts\Models\Access;
 use Goldnead\StatamicProducts\Models\Product;
 use Illuminate\Support\Facades\DB;
@@ -434,19 +433,19 @@ final class RefTarget
 
     private static function nativeEventType(string $handle): self
     {
-        $model = EventType::class;
-
-        if (! class_exists($model)) {
+        // A string, not `EventType::class`: booking is optional, and static
+        // analysis runs without it installed.
+        if (! class_exists('\Goldnead\StatamicBooking\Models\EventType')) {
             return new self(self::UNKNOWABLE);
         }
 
-        $eventType = new $model;
+        $table = config('statamic-booking.table', 'bookings').'_event_types';
 
-        if (! $eventType->getConnection()->getSchemaBuilder()->hasTable($eventType->getTable())) {
+        if (! Schema::hasTable($table)) {
             return new self(self::UNKNOWABLE);
         }
 
-        $title = $eventType->newQuery()->where('handle', $handle)->value('title');
+        $title = DB::table($table)->where('handle', $handle)->value('title');
 
         return $title === null
             ? new self(self::MISSING)
