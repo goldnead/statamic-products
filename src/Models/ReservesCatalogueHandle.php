@@ -7,6 +7,12 @@ use Illuminate\Validation\ValidationException;
 
 trait ReservesCatalogueHandle
 {
+    /** Keep the deleting event's stock locks until the delete and cascades finish. */
+    public function delete()
+    {
+        return $this->getConnection()->transaction(fn () => parent::delete());
+    }
+
     /** The shared primary key arbitrates concurrent saves across both tables. */
     public function save(array $options = [])
     {

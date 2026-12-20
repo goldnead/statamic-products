@@ -5,6 +5,7 @@ namespace Goldnead\StatamicProducts\Tests\Feature;
 use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Support\Catalogue;
 use Goldnead\StatamicPayments\Support\Checkout;
+use Goldnead\StatamicPayments\Support\Shipping;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Support\VariantOptions;
 use Goldnead\StatamicProducts\Tests\TestCase;
@@ -100,8 +101,8 @@ class ProductVariantTest extends TestCase
     {
         $product = Product::create($this->shirt);
         VariantOptions::sync($product, $this->sizes);
-        $payment = app(Checkout::class)->start(['shirt-m' => 2])->payment;
-        $item = $payment->items()->sole();
+        $payment = app(Checkout::class)->start(['shirt-m' => 2], shipping: new Shipping('pickup', 'Pickup', 0, false))->payment;
+        $item = $payment->items()->where('product', 'shirt-m')->sole();
         $this->assertSame('Shirt (M)', $item->name);
         $this->assertSame(2, $item->quantity);
         $variant = $product->variants->firstWhere('sku', 'shirt-m');
@@ -119,7 +120,7 @@ class ProductVariantTest extends TestCase
     {
         $product = Product::create($this->shirt);
         VariantOptions::sync($product, $this->sizes);
-        app(Checkout::class)->start(['shirt-xs' => 2])->payment->update(['status' => Payment::STATUS_PAID]);
+        app(Checkout::class)->start(['shirt-xs' => 2], shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->update(['status' => Payment::STATUS_PAID]);
 
         $url = '/cp/utilities/products/'.$product->id;
         $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())
@@ -157,7 +158,7 @@ class ProductVariantTest extends TestCase
         VariantOptions::sync($product, $this->sizes);
         $variant = $product->variants->firstWhere('sku', 'shirt-m');
         $variant->update(['sku' => 'custom', 'stock' => 3, 'amount_cent' => 42]);
-        app(Checkout::class)->start('custom')->payment->update(['status' => Payment::STATUS_PAID]);
+        app(Checkout::class)->start('custom', shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->update(['status' => Payment::STATUS_PAID]);
         $variant->update(['active' => false]);
         VariantOptions::sync($product, [['name' => 'Größe', 'original_name' => 'Size', 'originals' => ['XS', 'S', 'L', 'XL', 'XXL', 'M'], 'values' => ['XS', 'S', 'L', 'XL', 'XXL', 'Medium']]]);
         $this->assertSame(['Größe' => 'Medium'], $variant->refresh()->options);
@@ -204,7 +205,7 @@ class ProductVariantTest extends TestCase
         $product = Product::create($this->shirt);
         $product->load('variants');
         VariantOptions::sync($product->fresh(), $this->sizes);
-        app(Checkout::class)->start('shirt-m')->payment->update(['status' => Payment::STATUS_PAID]);
+        app(Checkout::class)->start('shirt-m', shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->update(['status' => Payment::STATUS_PAID]);
         $this->expectException(ValidationException::class);
         $product->delete();
     }
@@ -215,7 +216,7 @@ class ProductVariantTest extends TestCase
         $product = Product::create(['name' => str_repeat('Ä', 190)] + $this->shirt);
         VariantOptions::sync($product, [...$this->sizes, ['name' => 'Colour', 'values' => ['Blue']]]);
         $product->variants()->where('sku', 'shirt-xl-blue')->update(['options' => json_encode(['Colour' => 'Blue', 'Size' => 'XL'])]);
-        $name = app(Checkout::class)->start('shirt-xl-blue')->payment->items()->sole()->name;
+        $name = app(Checkout::class)->start('shirt-xl-blue', shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->items()->where('product', 'shirt-xl-blue')->sole()->name;
         $this->assertSame(191, mb_strlen($name));
         $this->assertStringEndsWith(' (XL, Blue)', $name);
     }
@@ -290,7 +291,7 @@ class ProductVariantTest extends TestCase
         VariantOptions::sync($product, [['name' => 'Colour', 'values' => ['Red']]]);
         $red = $product->variants->sole();
         $red->update(['stock' => 8, 'amount_cent' => 500]);
-        app(Checkout::class)->start('shirt-red')->payment->update(['status' => Payment::STATUS_PAID]);
+        app(Checkout::class)->start('shirt-red', shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->update(['status' => Payment::STATUS_PAID]);
         VariantOptions::sync($product, [['name' => 'Colour', 'values' => ['Blue']]]);
         $this->assertFalse($red->refresh()->active);
         $this->assertSame(8, $red->stock);
@@ -310,7 +311,7 @@ class ProductVariantTest extends TestCase
         VariantOptions::sync($product, $axes);
         $product->variants()->where('sku', 'shirt-s-red')->update(['stock' => 4]);
         $product->variants()->where('sku', 'shirt-m-red')->update(['amount_cent' => 0]);
-        app(Checkout::class)->start('shirt-l-blue')->payment->update(['status' => Payment::STATUS_PAID]);
+        app(Checkout::class)->start('shirt-l-blue', shipping: new Shipping('pickup', 'Pickup', 0, false))->payment->update(['status' => Payment::STATUS_PAID]);
         $axes[1]['values'] = ['Blue', 'Red'];
         VariantOptions::sync($product, $axes);
         VariantOptions::sync($product, $this->sizes);

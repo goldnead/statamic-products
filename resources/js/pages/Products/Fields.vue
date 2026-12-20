@@ -55,6 +55,7 @@ const tabOfField = {
     gpsr_manufacturer: 'basics',
     gpsr_address: 'basics',
     gpsr_email: 'basics',
+    stock: 'basics',
     gpsr_outside_eu: 'basics',
     gpsr_eu_responsible: 'basics',
     gpsr_safety_instructions: 'basics',
@@ -168,6 +169,9 @@ function numberOrNull(key, value, target = props.form) {
                                 </div>
 
                                 <template v-if="form.type === 'physical'">
+                                    <Field v-if="!form.options.length" :label="t.stock" :error="errors.stock">
+                                        <Input :model-value="form.stock" type="number" min="0" @update:model-value="numberOrNull('stock', $event)" />
+                                    </Field>
                                     <Field :label="t.tax_class" :error="errors.tax_class">
                                         <Input v-model="form.tax_class" />
                                     </Field>
@@ -216,6 +220,7 @@ function numberOrNull(key, value, target = props.form) {
                                                 <TableColumn>{{ t.sku }}</TableColumn>
                                                 <TableColumn>{{ t.variant_price }}</TableColumn>
                                                 <TableColumn>{{ t.stock }}</TableColumn>
+                                                <TableColumn>{{ t.stock_threshold }}</TableColumn>
                                                 <TableColumn>{{ t.variant_active }}</TableColumn>
                                             </TableColumns>
                                             <TableRows>
@@ -236,7 +241,11 @@ function numberOrNull(key, value, target = props.form) {
                                                     </TableCell>
                                                     <TableCell class="w-20 min-w-20">
                                                         <label class="sr-only" :for="'variant-stock-' + variant.id">{{ label }} · {{ t.stock }}</label>
-                                                        <Input v-model="variant.stock" size="sm" type="number" min="0" :id="'variant-stock-' + variant.id" />
+                                                        <Input :model-value="variant.stock" size="sm" type="number" min="0" :id="'variant-stock-' + variant.id" @update:model-value="numberOrNull('stock', $event, variant)" />
+                                                    </TableCell>
+                                                    <TableCell class="w-24 min-w-24">
+                                                        <label class="sr-only" :for="'variant-threshold-' + variant.id">{{ label }} · {{ t.stock_threshold }}</label>
+                                                        <Input :model-value="variant.stock_threshold" size="sm" type="number" min="0" :id="'variant-threshold-' + variant.id" @update:model-value="numberOrNull('stock_threshold', $event, variant)" />
                                                     </TableCell>
                                                     <TableCell>
                                                         <label class="sr-only" :for="'variant-active-' + variant.id">{{ label }} · {{ t.variant_active }}</label>
@@ -246,7 +255,7 @@ function numberOrNull(key, value, target = props.form) {
                                                 <TableRow v-for="variant in product?.retired_variants" :key="variant.id" class="text-gray-500 dark:text-gray-400">
                                                     <TableCell>{{ variant.label }}</TableCell>
                                                     <TableCell>{{ variant.sku }}</TableCell>
-                                                    <TableCell colspan="3">{{ t.variant_retired }}</TableCell>
+                                                    <TableCell colspan="4">{{ t.variant_retired }}</TableCell>
                                                 </TableRow>
                                             </TableRows>
                                         </Table>

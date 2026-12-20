@@ -65,9 +65,9 @@ class VariantOptions
         }
 
         DB::transaction(function () use ($product, $clean, $rows, $previous, $names, $values) {
-            $existing = $product->variants()->where('retired', false)->orderBy('id')->get();
             $product->options = $clean ?: null;
             $product->save();
+            $existing = $product->variants()->where('retired', false)->orderBy('id')->lockForUpdate()->get();
             $missing = [];
             foreach ($rows as $row) {
                 $missing[json_encode($row, JSON_THROW_ON_ERROR)] = $row;
