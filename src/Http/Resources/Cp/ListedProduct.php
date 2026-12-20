@@ -81,6 +81,14 @@ class ListedProduct extends JsonResource
                 // accept a boolean `modelValue` — see the note beside
                 // `supplyOptions` in the screen. Laravel's `boolean` rule reads
                 // '1' and '0' back the same way.
+                'tax_class' => $this->tax_class,
+                'price_bound' => $this->price_bound,
+                'gpsr_manufacturer' => $this->gpsr_manufacturer,
+                'gpsr_address' => $this->gpsr_address,
+                'gpsr_email' => $this->gpsr_email,
+                'gpsr_outside_eu' => $this->gpsr_outside_eu,
+                'gpsr_eu_responsible' => $this->gpsr_eu_responsible,
+                'gpsr_safety_instructions' => $this->gpsr_safety_instructions,
                 'digital' => $this->digital ? '1' : '0',
                 'grants' => $this->grantSlugs(),
                 'active' => $this->active,

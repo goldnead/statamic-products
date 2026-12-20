@@ -46,7 +46,7 @@ function save() {
     router.patch(props.updateUrl, values.value, {
         preserveScroll: true,
         onError: (e) => { errors.value = e || {}; },
-        onSuccess: () => { errors.value = {}; },
+        onSuccess: (page) => { values.value = { ...page.props.product.values }; errors.value = {}; },
         onFinish: () => { saving.value = false; },
     });
 }

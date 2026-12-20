@@ -24,7 +24,7 @@
  */
 import { computed, ref, useSlots, watch } from 'vue';
 import {
-    Alert, CardPanel, Combobox, Field, Input, Select, Switch,
+    Alert, Button, CardPanel, Combobox, Field, Input, Select, Switch, Textarea,
     TabContent, TabList, TabTrigger, Tabs,
 } from '@statamic/cms/ui';
 
@@ -46,6 +46,15 @@ const tab = ref('basics');
 // Welcher Tab welches Feld traegt. Ein Fehler in einem verdeckten Tab waere
 // unsichtbar, also springt die Seite zum ersten Tab mit einem Fehler.
 const tabOfField = {
+    tax_class: 'basics',
+    price_bound: 'basics',
+    gpsr_manufacturer: 'basics',
+    gpsr_address: 'basics',
+    gpsr_email: 'basics',
+    gpsr_outside_eu: 'basics',
+    gpsr_eu_responsible: 'basics',
+    gpsr_safety_instructions: 'basics',
+    options: 'basics', variants: 'basics', sku: 'basics',
     name: 'basics', type: 'basics', ref: 'basics',
     amount_cent: 'price', currency: 'price', interval: 'price', times: 'price',
     trial_days: 'price', trial_amount_cent: 'price',
@@ -143,6 +152,62 @@ function numberOrNull(key, value) {
                                     </p>
                                 </div>
 
+                                <template v-if="form.type === 'physical'">
+                                    <Field :label="t.tax_class" :error="errors.tax_class">
+                                        <Input v-model="form.tax_class" />
+                                    </Field>
+                                    <Field :label="t.price_bound" :error="errors.price_bound">
+                                        <Switch v-model="form.price_bound" />
+                                    </Field>
+                                    <Field :label="t.gpsr_manufacturer" :error="errors.gpsr_manufacturer" required>
+                                        <Input v-model="form.gpsr_manufacturer" />
+                                    </Field>
+                                    <Field :label="t.gpsr_address" :error="errors.gpsr_address" required>
+                                        <Textarea v-model="form.gpsr_address" />
+                                    </Field>
+                                    <Field :label="t.gpsr_email" :error="errors.gpsr_email" required>
+                                        <Input v-model="form.gpsr_email" />
+                                    </Field>
+                                    <Field :label="t.gpsr_outside_eu" :error="errors.gpsr_outside_eu">
+                                        <Switch v-model="form.gpsr_outside_eu" />
+                                    </Field>
+                                    <Field v-if="form.gpsr_outside_eu" :label="t.gpsr_eu_responsible" :error="errors.gpsr_eu_responsible" required>
+                                        <Textarea v-model="form.gpsr_eu_responsible" />
+                                    </Field>
+                                    <Field :label="t.gpsr_safety_instructions" :error="errors.gpsr_safety_instructions">
+                                        <Textarea v-model="form.gpsr_safety_instructions" />
+                                    </Field>
+                                </template>
+
+                                <div class="space-y-4">
+                                    <p v-if="form.options.length" class="text-sm">{{ t.option_help }}</p>
+                                    <div v-for="(option, i) in form.options" :key="i" class="space-y-2">
+                                        <Field :label="t.option_name" required>
+                                            <Input v-model="option.name" />
+                                        </Field>
+                                        <Field :label="t.option_values" required>
+                                            <Combobox v-model="option.values" :options="option.values.map(value => ({ value, label: value }))" multiple searchable taggable clearable />
+                                        </Field>
+                                        <Button :text="t.remove_option" @click="form.options.splice(i, 1)" />
+                                    </div>
+                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [] })" />
+                                    <Alert v-for="key in Object.keys(errors).filter(k => /^(options|variants|sku)(\.|$)/.test(k))" :key="key" variant="error" :text="errors[key]" />
+                                    <div v-for="variant in form.variants" :key="variant.id" class="space-y-2">
+                                        <Field :label="variant.label + ' · ' + t.sku">
+                                            <Input v-model="variant.sku" :disabled="variant.sold" />
+                                        </Field>
+                                        <Field :label="t.variant_price">
+                                            <Input v-model="variant.amount_cent" type="number" min="0" />
+                                        </Field>
+                                        <Field :label="t.stock">
+                                            <Input v-model="variant.stock" type="number" min="0" />
+                                        </Field>
+                                        <Field :label="t.variant_active">
+                                            <Switch v-model="variant.active" />
+                                        </Field>
+                                    </div>
+                                </div>
+
                                 <Field
                                     v-if="needsRef"
                                     :label="chosenType.ref_label"
@@ -236,7 +301,7 @@ function numberOrNull(key, value) {
                                 <!-- Keine Vorauswahl, und der leere Zustand ist der
                                      Punkt: eine Steuerangabe, die ein Default fuer
                                      jemanden beantwortete. -->
-                                <Field :label="t.field_digital" :instructions="t.field_digital_help" :error="errors.digital" required>
+                                <Field v-if="form.type !== 'physical'" :label="t.field_digital" :instructions="t.field_digital_help" :error="errors.digital" required>
                                     <Select v-model="form.digital" :options="supplyOptions" />
                                 </Field>
 

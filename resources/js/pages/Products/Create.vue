@@ -27,6 +27,7 @@ const values = ref({
     handle: '', name: '', type: null, ref: '',
     amount_cent: null, currency: null,
     interval: null, times: null, trial_days: null, trial_amount_cent: null,
+    options: [], variants: [], price_bound: false, gpsr_outside_eu: false,
     digital: null, grants: [], active: true,
 });
 const errors = ref({});

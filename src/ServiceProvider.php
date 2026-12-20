@@ -14,11 +14,13 @@ use Goldnead\StatamicProducts\Http\Controllers\Cp\AccessesController;
 use Goldnead\StatamicProducts\Http\Controllers\Cp\ProductsController;
 use Goldnead\StatamicProducts\Integrations\Map\ProductMapObjects;
 use Goldnead\StatamicProducts\Models\Product;
+use Goldnead\StatamicProducts\Models\ProductVariant;
 use Goldnead\StatamicProducts\Support\AccessGraph;
 use Goldnead\StatamicProducts\Support\AccessPackageResolver;
 use Goldnead\StatamicProducts\Support\GrantableAccesses;
 use Goldnead\StatamicProducts\Support\Setup;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Statamic\Facades\CP\Nav;
 use Statamic\Facades\Utility;
 use Statamic\Providers\AddonServiceProvider;
@@ -166,15 +168,24 @@ class ServiceProvider extends AddonServiceProvider
                 return null;
             }
 
-            return $this->safely('resolve a product', fn () => Product::query()
-                ->where('handle', $handle)
-                ->where('active', true)
-                ->first()
-                ?->toCatalogueEntry());
+            return $this->safely('resolve a product', function () use ($handle) {
+                $product = Product::where('handle', $handle)->where('active', true)->first();
+                if (! Schema::hasTable('product_variants')) {
+                    return $product && ! $product->options ? $product->toCatalogueEntry() : null;
+                }
+                if ($product) {
+                    return $product->variants()->exists() ? null : $product->toCatalogueEntry();
+                }
+
+                $variant = ProductVariant::with('product')->where('sku', $handle)->where('active', true)->first();
+
+                return $variant?->product?->active ? $variant->toCatalogueEntry() : null;
+            });
         });
 
         Catalogue::contribute(fn (): array => $this->safely('list products', function (): array {
-            $query = Product::query()->where('active', true);
+            $variants = Schema::hasTable('product_variants');
+            $query = Product::where('active', true)->when($variants, fn ($query) => $query->with('variants'));
 
             // Fail-closed, and it is the right failure for a picker: in
             // multi-brand mode with no brand current, an unscoped list would
@@ -184,7 +195,20 @@ class ServiceProvider extends AddonServiceProvider
                 ->get();
 
             return $products
-                ->mapWithKeys(fn (Product $product) => [$product->handle => $product->toCatalogueEntry()])
+                ->flatMap(function (Product $product) use ($variants) {
+                    if (! $variants && $product->options) {
+                        return [];
+                    }
+                    if (! $variants || $product->variants->isEmpty()) {
+                        return [$product->handle => $product->toCatalogueEntry()];
+                    }
+
+                    return $product->variants->where('active', true)->mapWithKeys(function (ProductVariant $variant) use ($product) {
+                        $variant->setRelation('product', $product);
+
+                        return [$variant->sku => $variant->toCatalogueEntry()];
+                    });
+                })
                 ->all();
         }) ?? []);
 
