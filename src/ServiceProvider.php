@@ -53,6 +53,7 @@ class ServiceProvider extends AddonServiceProvider
     {
         parent::register();
 
+        $this->mergeConfigFrom(__DIR__.'/../config/statamic-products.php', 'statamic-products');
         $this->app->bindIf(HoldsStock::class, Inventory::class);
 
         // Registered here rather than in `bootAddon()`, which only runs when
@@ -146,6 +147,10 @@ class ServiceProvider extends AddonServiceProvider
         $this->publishes([
             __DIR__.'/../database/migrations' => database_path('migrations'),
         ], 'statamic-products-migrations');
+
+        $this->publishes([
+            __DIR__.'/../config/statamic-products.php' => config_path('statamic-products.php'),
+        ], 'statamic-products-config');
     }
 
     /**
