@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.1 — 2026-12-20
+
+### Fixed
+
+- Merge the package config, so `statamic-products.manage_stock` has its default without publishing. Publish it with the `statamic-products-config` tag.
+
 ## 1.20.0 — 2026-12-20
 
 Requires `goldnead/statamic-payments` ^1.34.
