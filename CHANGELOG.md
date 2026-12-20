@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.19.0 — 2026-12-20
+
+### Added
+
+- Physical products (`physical`) need no target and are always non-digital. The Control Panel requires the manufacturer's name, postal address and email for the GPSR, plus the responsible person's contact details in the EU if the manufacturer is outside the EU. The catalogue entry carries the GPSR details, including any safety instructions, and the optional tax class and fixed book price flag.
+- `Product::variants()` returns one `ProductVariant` per option combination. In the Control Panel, drag options and their value tags into order, then save to generate up to 500 combinations. The table lets you edit each SKU, price in cents, stock and active status. A blank price uses the product price and blank stock means unlimited stock.
+- `VariantOptions::sync()` generates and updates combinations. Renaming or reordering values in the editor keeps their SKUs, prices and stock. Removing a value deletes its unsold variants, including their prices and stock. Sold variants are retired and shown separately.
+- `OfferHandles::forProducts()` finds offers that include a product handle or SKU, including other items in a bundle. `OfferHandles::prefixed()` returns the offer handles with the site's configured prefix.
+
+### Changed
+
+- Product handles and variant SKUs must be unique across the catalogue. Once a product has non-retired variants, use the SKU at checkout. The catalogue lists and resolves only active variants of active products and includes the parent handle in `product`. Products without current variants still use their own handle.
+- Selling a variant freezes its SKU and the parent product's handle and prevents deletion of either. Unsold sibling SKUs remain editable.
+
+### Fixed
+
+- A paid offer now locks the handles of the products it contains, including bundle items. The product page includes buyers who paid through an offer alongside direct buyers and also shows offers and purchases for its variants.
+
+### Upgrading
+
+- This release requires `goldnead/statamic-payments` `^1.17` (previously `^1.15`). The sale check reads `payment_items.offer`.
+- After updating, run `php artisan migrate`. These four migrations add the physical fields and variant tables and reserve existing handles and SKUs.
+  - `2026_12_20_100000_add_physical_fields_to_products.php`
+  - `2026_12_20_110000_create_product_variants_table.php`
+  - `2026_12_20_120000_create_product_catalogue_handles.php`
+  - `2026_12_20_130000_add_retired_to_product_variants.php`
+- Control-Panel bundle rebuilt (JavaScript and CSS).
+
 ## 1.18.0 — 2026-11-30
 
 Minor because the model now refuses to change the handle of a sold product (a save that bypasses the controller used to be able to), and because `ProductsController::update()` and `destroy()` (and the same actions for accesses) now take the id instead of a bound model, so a product of another brand answers 404.
