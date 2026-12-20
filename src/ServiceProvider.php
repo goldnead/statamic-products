@@ -14,11 +14,13 @@ use Goldnead\StatamicProducts\Http\Controllers\Cp\AccessesController;
 use Goldnead\StatamicProducts\Http\Controllers\Cp\ProductsController;
 use Goldnead\StatamicProducts\Integrations\Map\ProductMapObjects;
 use Goldnead\StatamicProducts\Models\Product;
+use Goldnead\StatamicProducts\Models\ProductVariant;
 use Goldnead\StatamicProducts\Support\AccessGraph;
 use Goldnead\StatamicProducts\Support\AccessPackageResolver;
 use Goldnead\StatamicProducts\Support\GrantableAccesses;
 use Goldnead\StatamicProducts\Support\Setup;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Statamic\Facades\CP\Nav;
 use Statamic\Facades\Utility;
 use Statamic\Providers\AddonServiceProvider;
@@ -26,6 +28,8 @@ use Throwable;
 
 class ServiceProvider extends AddonServiceProvider
 {
+    private ?bool $variantTable = null;
+
     protected $viewNamespace = 'statamic-products';
 
     /**
@@ -159,22 +163,36 @@ class ServiceProvider extends AddonServiceProvider
      */
     protected function bootCatalogue(): self
     {
-        Catalogue::extend(function (string $handle): ?array {
+        $hasVariants = fn () => $this->variantTable ??= Schema::hasTable('product_variants');
+        Catalogue::extend(function (string $handle) use ($hasVariants): ?array {
             // Cheap and early. `find()` is called once per row of a listing and
             // several times per invoice, and most of those handles are not ours.
             if ($handle === '') {
                 return null;
             }
 
-            return $this->safely('resolve a product', fn () => Product::query()
-                ->where('handle', $handle)
-                ->where('active', true)
-                ->first()
-                ?->toCatalogueEntry());
+            return $this->safely('resolve a product', function () use ($handle, $hasVariants) {
+                $variants = $hasVariants();
+                $product = Product::query()->where('handle', $handle)->where('active', true)
+                    ->when($variants, fn ($query) => $query->withExists([
+                        'variants' => fn ($q) => $q->where('retired', false),
+                    ]))->first();
+                if (! $variants) {
+                    return $product && ! $product->options ? $product->toCatalogueEntry() : null;
+                }
+                if ($product) {
+                    return $product->getAttribute('variants_exists') ? null : $product->toCatalogueEntry();
+                }
+
+                $variant = ProductVariant::with('product')->where('sku', $handle)->where('retired', false)->where('active', true)->first();
+
+                return $variant?->product?->active ? $variant->toCatalogueEntry() : null;
+            });
         });
 
-        Catalogue::contribute(fn (): array => $this->safely('list products', function (): array {
-            $query = Product::query()->where('active', true);
+        Catalogue::contribute(fn (): array => $this->safely('list products', function () use ($hasVariants): array {
+            $variants = $hasVariants();
+            $query = Product::where('active', true)->when($variants, fn ($query) => $query->with(['variants' => fn ($q) => $q->where('retired', false)]));
 
             // Fail-closed, and it is the right failure for a picker: in
             // multi-brand mode with no brand current, an unscoped list would
@@ -184,7 +202,20 @@ class ServiceProvider extends AddonServiceProvider
                 ->get();
 
             return $products
-                ->mapWithKeys(fn (Product $product) => [$product->handle => $product->toCatalogueEntry()])
+                ->flatMap(function (Product $product) use ($variants) {
+                    if (! $variants && $product->options) {
+                        return [];
+                    }
+                    if (! $variants || $product->variants->isEmpty()) {
+                        return [$product->handle => $product->toCatalogueEntry()];
+                    }
+
+                    return $product->variants->where('active', true)->mapWithKeys(function (ProductVariant $variant) use ($product) {
+                        $variant->setRelation('product', $product);
+
+                        return [$variant->sku => $variant->toCatalogueEntry()];
+                    });
+                })
                 ->all();
         }) ?? []);
 

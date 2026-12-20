@@ -6,10 +6,13 @@ use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Models\PaymentItem;
 use Goldnead\StatamicPayments\Support\Brands;
 use Goldnead\StatamicPayments\Support\Catalogue;
+use Goldnead\StatamicProducts\Support\OfferHandles;
 use Goldnead\StatamicProducts\Support\RefTarget;
 use Goldnead\StatamicProducts\Support\SoldHandles;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -23,6 +26,16 @@ use Throwable;
  * presented — that is an offer — and it does not know how it is delivered —
  * that is the website.
  *
+ * @property string|null $tax_class
+ * @property bool $price_bound
+ * @property string|null $gpsr_manufacturer
+ * @property string|null $gpsr_address
+ * @property string|null $gpsr_email
+ * @property bool $gpsr_outside_eu
+ * @property string|null $gpsr_eu_responsible
+ * @property string|null $gpsr_safety_instructions
+ * @property array|null $options
+ * @property-read Collection<int, ProductVariant> $variants
  * @property int $id
  * @property string $handle
  * @property string $name
@@ -48,6 +61,10 @@ use Throwable;
  */
 class Product extends Model
 {
+    use ReservesCatalogueHandle;
+
+    public const TYPE_PHYSICAL = 'physical';
+
     /** A file handed over. Points at nothing. */
     public const TYPE_DOWNLOAD = 'download';
 
@@ -82,6 +99,7 @@ class Product extends Model
     public static function types(): array
     {
         return [
+            self::TYPE_PHYSICAL,
             self::TYPE_DOWNLOAD,
             self::TYPE_ACCESS,
             self::TYPE_EVENT,
@@ -94,13 +112,13 @@ class Product extends Model
     /**
      * Kinds that name a thing somewhere else, and therefore need a pointer.
      *
-     * A download is the only one that does not: the thing *is* the product.
+     * Downloads and physical goods stand on their own.
      *
      * @return list<string>
      */
     public static function typesNeedingRef(): array
     {
-        return array_values(array_diff(self::types(), [self::TYPE_DOWNLOAD]));
+        return array_values(array_diff(self::types(), [self::TYPE_DOWNLOAD, self::TYPE_PHYSICAL]));
     }
 
     protected function casts(): array
@@ -110,6 +128,9 @@ class Product extends Model
             'times' => 'integer',
             'trial_days' => 'integer',
             'trial_amount_cent' => 'integer',
+            'options' => 'array',
+            'price_bound' => 'boolean',
+            'gpsr_outside_eu' => 'boolean',
             'digital' => 'boolean',
             'grants' => 'array',
             'active' => 'boolean',
@@ -120,6 +141,25 @@ class Product extends Model
 
     protected static function booted(): void
     {
+        static::saving(function (self $product): void {
+            if ($product->type === self::TYPE_PHYSICAL) {
+                $product->digital = false;
+                $product->ref = null;
+            }
+
+            if ($product->isDirty('handle') && ProductVariant::where('sku', $product->handle)->exists()) {
+                throw ValidationException::withMessages(['handle' => __('statamic-products::messages.sku_taken')]);
+            }
+        });
+
+        static::deleting(function (self $product): void {
+            SoldHandles::forget();
+            $product->unsetRelation('variants');
+            if ($product->hasSoldVariant()) {
+                throw ValidationException::withMessages(['handle' => __('statamic-products::messages.delete_refused_sold')]);
+            }
+        });
+
         static::creating(function (self $product): void {
             // Whose product this is. Zero on every single-brand install, and a
             // real outcome in multi-brand mode where nothing said which brand —
@@ -240,6 +280,22 @@ class Product extends Model
             }
         }
 
+        if ($this->type === self::TYPE_PHYSICAL) {
+            $entry['type'] = self::TYPE_PHYSICAL;
+            if (filled($this->tax_class)) {
+                $entry['tax_class'] = $this->tax_class;
+            }
+            if ($this->price_bound) {
+                $entry['price_bound'] = true;
+            }
+            foreach (['manufacturer', 'address', 'email', 'eu_responsible', 'safety_instructions'] as $key) {
+                $value = $this->getAttribute('gpsr_'.$key);
+                if (filled($value)) {
+                    $entry['gpsr'][$key] = $value;
+                }
+            }
+        }
+
         return $entry;
     }
 
@@ -317,7 +373,22 @@ class Product extends Model
      */
     public function hasBeenSold(): bool
     {
-        $handle = (string) $this->getOriginal('handle', $this->handle);
+        return self::handleWasSold((string) $this->getOriginal('handle', $this->handle)) || $this->hasSoldVariant();
+    }
+
+    /** @return HasMany<ProductVariant, $this> */
+    public function variants(): HasMany
+    {
+        return $this->hasMany(ProductVariant::class);
+    }
+
+    private function hasSoldVariant(): bool
+    {
+        return $this->exists && $this->variants->contains(fn (ProductVariant $variant) => $variant->hasBeenSold());
+    }
+
+    public static function handleWasSold(string $handle): bool
+    {
 
         if ($handle === '') {
             return false;
@@ -336,12 +407,16 @@ class Product extends Model
         // is "assume it was sold" and refuse the rename. The alternative lets a
         // transient database error unlock the one edit that cannot be undone.
         try {
+            $offers = OfferHandles::forProducts([$handle]);
+            $lookup = [$handle, ...OfferHandles::prefixed($offers)];
+
             return Payment::query()
-                ->where('product', $handle)
+                ->whereIn('product', $lookup)
                 ->where('status', Payment::STATUS_PAID)
                 ->exists()
                 || PaymentItem::query()
-                    ->where('product', $handle)
+                    ->where(fn ($query) => $query->whereIn('product', $lookup)
+                        ->when($offers, fn ($query) => $query->orWhereIn('offer', array_keys($offers))))
                     ->whereHas('payment', fn ($query) => $query->where('status', Payment::STATUS_PAID))
                     ->exists();
         } catch (Throwable $e) {

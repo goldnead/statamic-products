@@ -22,9 +22,13 @@
  *
  * `form` wird direkt bearbeitet, statt ueber zwanzig `v-model`-Leitungen.
  */
+import { SortableList } from '@statamic/cms';
+import { variantRows } from './optionTags.js';
+import OptionRow from './OptionRow.vue';
 import { computed, ref, useSlots, watch } from 'vue';
 import {
-    Alert, CardPanel, Combobox, Field, Input, Select, Switch,
+    Alert, Button, CardPanel, Combobox, Field, Input, Select, Switch, Textarea,
+    Table, TableCell, TableColumn, TableColumns, TableRow, TableRows,
     TabContent, TabList, TabTrigger, Tabs,
 } from '@statamic/cms/ui';
 
@@ -46,6 +50,15 @@ const tab = ref('basics');
 // Welcher Tab welches Feld traegt. Ein Fehler in einem verdeckten Tab waere
 // unsichtbar, also springt die Seite zum ersten Tab mit einem Fehler.
 const tabOfField = {
+    tax_class: 'basics',
+    price_bound: 'basics',
+    gpsr_manufacturer: 'basics',
+    gpsr_address: 'basics',
+    gpsr_email: 'basics',
+    gpsr_outside_eu: 'basics',
+    gpsr_eu_responsible: 'basics',
+    gpsr_safety_instructions: 'basics',
+    options: 'basics', variants: 'basics', sku: 'basics',
     name: 'basics', type: 'basics', ref: 'basics',
     amount_cent: 'price', currency: 'price', interval: 'price', times: 'price',
     trial_days: 'price', trial_amount_cent: 'price',
@@ -101,8 +114,19 @@ const grantOptions = computed(() => [
     ...unresolvedGrants.value.map((slug) => ({ value: slug, label: slug })),
 ]);
 
-function numberOrNull(key, value) {
-    props.form[key] = value === '' || value === null ? null : Number(value);
+// A new form after saving also brings new originals. Remount its rows, but
+// keep each row mounted when the user changes the order or name.
+const optionKeys = new WeakMap();
+let nextKey = 0;
+function optionKey(option) {
+    if (!optionKeys.has(option)) optionKeys.set(option, nextKey++);
+    return optionKeys.get(option);
+}
+
+const rows = computed(() => variantRows(props.form.variants, props.form.options));
+
+function numberOrNull(key, value, target = props.form) {
+    target[key] = value === '' || value === null ? null : Number(value);
 }
 </script>
 
@@ -141,6 +165,93 @@ function numberOrNull(key, value) {
                                     <p v-if="chosenType" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                                         {{ chosenType.description }}
                                     </p>
+                                </div>
+
+                                <template v-if="form.type === 'physical'">
+                                    <Field :label="t.tax_class" :error="errors.tax_class">
+                                        <Input v-model="form.tax_class" />
+                                    </Field>
+                                    <Field :label="t.price_bound" :error="errors.price_bound">
+                                        <Switch v-model="form.price_bound" />
+                                    </Field>
+                                    <Field :label="t.gpsr_manufacturer" :error="errors.gpsr_manufacturer" required>
+                                        <Input v-model="form.gpsr_manufacturer" />
+                                    </Field>
+                                    <Field :label="t.gpsr_address" :error="errors.gpsr_address" required>
+                                        <Textarea v-model="form.gpsr_address" />
+                                    </Field>
+                                    <Field :label="t.gpsr_email" :error="errors.gpsr_email" required>
+                                        <Input v-model="form.gpsr_email" />
+                                    </Field>
+                                    <Field :label="t.gpsr_outside_eu" :error="errors.gpsr_outside_eu">
+                                        <Switch v-model="form.gpsr_outside_eu" />
+                                    </Field>
+                                    <Field v-if="form.gpsr_outside_eu" :label="t.gpsr_eu_responsible" :error="errors.gpsr_eu_responsible" required>
+                                        <Textarea v-model="form.gpsr_eu_responsible" />
+                                    </Field>
+                                    <Field :label="t.gpsr_safety_instructions" :error="errors.gpsr_safety_instructions">
+                                        <Textarea v-model="form.gpsr_safety_instructions" />
+                                    </Field>
+                                </template>
+
+                                <div class="space-y-4">
+                                    <template v-if="form.options.length">
+                                        <p class="text-sm">{{ t.option_help }}</p>
+                                        <SortableList v-model="form.options" item-class="product-option" handle-class="option-handle" vertical :distance="5" :mirror="false">
+                                            <div class="space-y-3">
+                                                <OptionRow
+                                                    v-for="(option, i) in form.options" :key="optionKey(option)"
+                                                    class="product-option" :option="option" :t="t"
+                                                    @remove="form.options.splice(i, 1)"
+                                                />
+                                            </div>
+                                        </SortableList>
+                                    </template>
+                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [], original_name: null, originals: [] })" />
+                                    <Alert v-for="key in Object.keys(errors).filter(k => /^(options|variants|sku)(\.|$)/.test(k))" :key="key" variant="error" :text="errors[key]" />
+                                    <div v-if="form.variants.length || product?.retired_variants?.length" class="overflow-x-auto">
+                                        <Table>
+                                            <TableColumns>
+                                                <TableColumn class="min-w-32 whitespace-normal! break-words">{{ t.combination }}</TableColumn>
+                                                <TableColumn>{{ t.sku }}</TableColumn>
+                                                <TableColumn>{{ t.variant_price }}</TableColumn>
+                                                <TableColumn>{{ t.stock }}</TableColumn>
+                                                <TableColumn>{{ t.variant_active }}</TableColumn>
+                                            </TableColumns>
+                                            <TableRows>
+                                                <TableRow v-for="{ variant, label } in rows" :key="variant.id">
+                                                    <TableCell class="min-w-32 whitespace-normal! break-words">{{ label }}</TableCell>
+                                                    <TableCell class="min-w-40">
+                                                        <label class="sr-only" :for="'variant-sku-' + variant.id">{{ label }} · {{ t.sku }}</label>
+                                                        <Input v-model="variant.sku" size="sm" :disabled="variant.sold" :id="'variant-sku-' + variant.id" />
+                                                    </TableCell>
+                                                    <TableCell class="w-40 min-w-36">
+                                                        <label class="sr-only" :for="'variant-price-' + variant.id">{{ label }} · {{ t.variant_price }}</label>
+                                                        <Input
+                                                            :model-value="variant.amount_cent" size="sm" type="number" min="0"
+                                                            :id="'variant-price-' + variant.id"
+                                                            :append="form.currency || context.currency"
+                                                            @update:model-value="numberOrNull('amount_cent', $event, variant)"
+                                                        />
+                                                    </TableCell>
+                                                    <TableCell class="w-20 min-w-20">
+                                                        <label class="sr-only" :for="'variant-stock-' + variant.id">{{ label }} · {{ t.stock }}</label>
+                                                        <Input v-model="variant.stock" size="sm" type="number" min="0" :id="'variant-stock-' + variant.id" />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <label class="sr-only" :for="'variant-active-' + variant.id">{{ label }} · {{ t.variant_active }}</label>
+                                                        <Switch v-model="variant.active" size="sm" :id="'variant-active-' + variant.id" />
+                                                    </TableCell>
+                                                </TableRow>
+                                                <TableRow v-for="variant in product?.retired_variants" :key="variant.id" class="text-gray-500 dark:text-gray-400">
+                                                    <TableCell>{{ variant.label }}</TableCell>
+                                                    <TableCell>{{ variant.sku }}</TableCell>
+                                                    <TableCell colspan="3">{{ t.variant_retired }}</TableCell>
+                                                </TableRow>
+                                            </TableRows>
+                                        </Table>
+                                        <p v-if="form.variants.length" class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t.variant_help }}</p>
+                                    </div>
                                 </div>
 
                                 <Field
@@ -236,7 +347,7 @@ function numberOrNull(key, value) {
                                 <!-- Keine Vorauswahl, und der leere Zustand ist der
                                      Punkt: eine Steuerangabe, die ein Default fuer
                                      jemanden beantwortete. -->
-                                <Field :label="t.field_digital" :instructions="t.field_digital_help" :error="errors.digital" required>
+                                <Field v-if="form.type !== 'physical'" :label="t.field_digital" :instructions="t.field_digital_help" :error="errors.digital" required>
                                     <Select v-model="form.digital" :options="supplyOptions" />
                                 </Field>
 

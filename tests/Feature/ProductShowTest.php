@@ -6,11 +6,13 @@ use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Models\PaymentItem;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Support\Siblings;
+use Goldnead\StatamicProducts\Support\VariantOptions;
 use Goldnead\StatamicProducts\Tests\TestCase;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\Test;
 use Statamic\Facades\Role;
 use Statamic\Facades\User;
@@ -94,6 +96,7 @@ class ProductShowTest extends TestCase
 
     protected function offersTable(): void
     {
+        Schema::dropIfExists('offers');
         Schema::create('offers', function (Blueprint $table) {
             $table->id();
             $table->string('handle', 191);
@@ -319,5 +322,41 @@ class ProductShowTest extends TestCase
             ->getJson('/cp/utilities/products')
             ->assertOk()
             ->assertJsonPath('data.0.show_url', fn ($url) => str_ends_with((string) $url, '/cp/utilities/products/'.$product->id));
+    }
+
+    #[Test]
+    public function paid_offer_protects_the_variant_and_appears_with_direct_buyers(): void
+    {
+        $this->offersTable();
+        $product = $this->product();
+        VariantOptions::sync($product, [['name' => 'Size', 'values' => ['M', 'L']]]);
+        $variant = $product->variants->firstWhere('sku', 'atemkurs-m');
+        $this->offer(['handle' => 'summer', 'product' => $variant->sku]);
+        $this->offer(['handle' => 'bundle', 'product' => 'other', 'products' => json_encode([$variant->sku])]);
+        $this->purchase('offer:summer');
+        $this->purchase('atemkurs-l');
+        $this->assertTrue($variant->hasBeenSold());
+        $this->actingAs($this->user())->get('/cp/utilities/products/'.$product->id)
+            ->assertOk()->assertInertia(fn ($page) => $page->has('buyers', 2)->has('offers', 2)
+            ->where('product.values.variants.0.sold', true));
+
+        $this->expectException(ValidationException::class);
+        $variant->update(['sku' => 'new']);
+    }
+
+    #[Test]
+    public function removing_many_variants_scans_bundles_once(): void
+    {
+        $this->offersTable();
+        $product = $this->product();
+        VariantOptions::sync($product, [['name' => 'Size', 'values' => ['S', 'M', 'L']]]);
+        $this->offer(['handle' => 'bundle', 'product' => 'other', 'products' => json_encode(['atemkurs-m'])]);
+        $this->purchase('offer:bundle');
+        DB::enableQueryLog();
+        VariantOptions::sync($product, []);
+        $scans = collect(DB::getQueryLog())->filter(fn ($query) => str_contains($query['query'], 'offers'));
+        $this->assertCount(1, $scans);
+        $this->assertSame('atemkurs-m', $product->variants->sole()->sku);
+        $this->assertTrue($product->variants->sole()->retired);
     }
 }

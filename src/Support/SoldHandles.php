@@ -27,7 +27,7 @@ final class SoldHandles
     private static ?array $memo = null;
 
     /**
-     * Answer for these handles in two queries instead of two per handle.
+     * Batch direct sales and, where available, sales through offers.
      *
      * @param  array<array-key, mixed>  $handles  Straight from a `pluck()`, so
      *                                            unchecked. Checked here rather than at the call site because a
@@ -54,9 +54,12 @@ final class SoldHandles
             // Kept byte-for-byte in step with `Product::hasBeenSold()`: two
             // spellings of one rule is how a listing and a form come to
             // disagree about the same product.
+            $offers = OfferHandles::forProducts($handles);
+            $aliases = OfferHandles::prefixed($offers);
+            $lookup = [...$handles, ...$aliases];
             $sold = array_merge(
                 PaymentItem::query()
-                    ->whereIn('product', $handles)
+                    ->whereIn('product', $lookup)
                     ->whereHas('payment', fn ($query) => $query->where('status', Payment::STATUS_PAID))
                     ->distinct()
                     ->pluck('product')
@@ -64,12 +67,23 @@ final class SoldHandles
                 // The single-product column from before line items existed. Rows
                 // written then are exactly the old ones this guard is for.
                 Payment::query()
-                    ->whereIn('product', $handles)
+                    ->whereIn('product', $lookup)
                     ->where('status', Payment::STATUS_PAID)
                     ->distinct()
                     ->pluck('product')
                     ->all(),
             );
+            if ($offers) {
+                $offerNames = array_keys($offers);
+                $paidOffers = PaymentItem::query()->whereIn('offer', $offerNames)
+                    ->whereHas('payment', fn ($query) => $query->where('status', Payment::STATUS_PAID))
+                    ->distinct()->pluck('offer')->all();
+                foreach (array_values($offers) as $index => $products) {
+                    if (in_array($aliases[$index], $sold, true) || in_array($offerNames[$index], $paidOffers, true)) {
+                        array_push($sold, ...$products);
+                    }
+                }
+            }
         } catch (Throwable $e) {
             Log::warning('statamic-products: could not read the payment tables; every handle on this screen is treated as sold and stays put.', [
                 'exception' => $e->getMessage(),

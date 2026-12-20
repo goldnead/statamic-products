@@ -40,15 +40,12 @@ final class ProductContext
             return null;
         }
 
-        $handle = $product->handle;
+        $prices = $product->variants->pluck('amount_cent', 'sku')->all();
+        $prices[$product->handle] = $product->amount_cent;
+        $offers = OfferHandles::forProducts(array_keys($prices));
 
         return DB::table('offers')
-            ->where(function ($query) use ($handle) {
-                $query->where('product', $handle)
-                    // A bundle lists its further products as JSON. The lead
-                    // product sits in `product` and is not repeated there.
-                    ->orWhereJsonContains('products', $handle);
-            })
+            ->whereIn('handle', array_keys($offers))
             ->orderByDesc('active')
             ->orderBy('name')
             ->get(['id', 'handle', 'name', 'slot', 'product', 'amount_cent', 'currency', 'active'])
@@ -61,10 +58,10 @@ final class ProductContext
                 // An offer without a price of its own charges the list price.
                 // Resolved here the way `Offer::amountCent()` resolves it, so
                 // the column shows what a buyer would pay and not a blank.
-                'amount' => CpNumber::decimal(($offer->amount_cent ?? $product->amount_cent) / 100, 2),
+                'amount' => CpNumber::decimal(($offer->amount_cent ?? $prices[$offer->product] ?? $product->amount_cent) / 100, 2),
                 'currency' => $offer->currency ?: $product->currency(),
                 'own_price' => $offer->amount_cent !== null,
-                'lead' => $offer->product === $handle,
+                'lead' => array_key_exists($offer->product, $prices),
                 'active' => (bool) $offer->active,
                 // The offers screen edits in a stack off its listing, so there
                 // is no per-offer URL to point at. The listing searches by
@@ -92,9 +89,13 @@ final class ProductContext
             return null;
         }
 
+        $handles = [$product->handle, ...$product->variants->pluck('sku')->all()];
+        $offers = OfferHandles::forProducts($handles);
+
         return DB::table('payment_items')
             ->join('payments', 'payments.id', '=', 'payment_items.payment_id')
-            ->where('payment_items.product', $product->handle)
+            ->where(fn ($query) => $query->whereIn('payment_items.product', [...$handles, ...OfferHandles::prefixed($offers)])
+                ->when($offers, fn ($query) => $query->orWhereIn('payment_items.offer', array_keys($offers))))
             ->where('payments.status', 'paid')
             // A handle is unique across brands, so the payments of one handle
             // are one brand's — but only as long as nobody re-stamps a row.

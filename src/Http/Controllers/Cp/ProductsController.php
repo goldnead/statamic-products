@@ -7,12 +7,15 @@ use Goldnead\StatamicProducts\Http\Resources\Cp\ListedProduct;
 use Goldnead\StatamicProducts\Http\Resources\Cp\ProductsCollection;
 use Goldnead\StatamicProducts\Models\Access;
 use Goldnead\StatamicProducts\Models\Product;
+use Goldnead\StatamicProducts\Models\ProductVariant;
 use Goldnead\StatamicProducts\Support\ProductContext;
 use Goldnead\StatamicProducts\Support\RefTarget;
 use Goldnead\StatamicProducts\Support\Setup;
 use Goldnead\StatamicProducts\Support\SoldHandles;
+use Goldnead\StatamicProducts\Support\VariantOptions;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
@@ -45,7 +48,7 @@ class ProductsController extends CpController
         // already treats an unreadable payment table as "everything is sold",
         // logs it and keeps the screen, and a catalogue is worth reading on a
         // site that has not migrated payments yet.
-        if ($setup = Setup::guard(__('statamic-products::messages.utility_nav'), 'products')) {
+        if ($setup = Setup::guard(__('statamic-products::messages.utility_nav'), 'products', 'product_variants', 'product_catalogue_handles')) {
             return $setup;
         }
 
@@ -104,7 +107,7 @@ class ProductsController extends CpController
     {
         $this->authorizeAccess();
 
-        if ($setup = Setup::guard(__('statamic-products::messages.utility_nav'), 'products')) {
+        if ($setup = Setup::guard(__('statamic-products::messages.utility_nav'), 'products', 'product_variants', 'product_catalogue_handles')) {
             return $setup;
         }
 
@@ -217,15 +220,45 @@ class ProductsController extends CpController
         // away.
         $product = Product::query()->forBrand()->findOrFail($product);
 
+        SoldHandles::prime([$product->handle, ...$product->variants->pluck('sku')->all()]);
+
         // The row as the listing serves it: the form's values, plus the two
         // warnings that belong on top of it (pointer gone, config wins).
         $row = (new ListedProduct($product))->toArray($request);
+
+        // The saved axes define the row order, including combinations added later.
+        $positions = [];
+        foreach ($product->options ?? [] as $axis) {
+            $positions[$axis['name']] = array_flip($axis['values']);
+        }
 
         return Inertia::render('statamic-products::Products/Show', [
             'product' => [
                 'id' => $product->id,
                 'name' => $product->name,
-                'values' => $row['edit_values'],
+                'retired_variants' => $product->variants->where('retired', true)->values()->map(fn (ProductVariant $variant) => [
+                    ...$variant->only(['id', 'sku']),
+                    'label' => $variant->label($product),
+                ])->all(),
+                'values' => $row['edit_values'] + [
+                    'variant_version' => $this->variantVersion($product),
+                    'options' => array_map(fn ($axis) => $axis + [
+                        'original_name' => $axis['name'], 'originals' => $axis['values'],
+                    ], $product->options ?? []),
+                    'variants' => $product->variants->where('retired', false)->values()->map(fn (ProductVariant $variant) => [
+                        ...$variant->only(['id', 'sku', 'amount_cent', 'stock', 'active']),
+                        'label' => $variant->label($product),
+                        'options' => $variant->options,
+                        'sold' => $variant->hasBeenSold(),
+                    ])->sortBy(function ($row) use ($positions) {
+                        $rank = [];
+                        foreach ($positions as $axis => $values) {
+                            $rank[] = $values[$row['options'][$axis]];
+                        }
+
+                        return $rank;
+                    })->values()->all(),
+                ],
                 'ref_missing' => $row['ref_missing'],
                 'shadowed' => $row['shadowed'],
                 'sold' => $product->hasBeenSold(),
@@ -246,7 +279,7 @@ class ProductsController extends CpController
     {
         $this->authorizeAccess();
 
-        $product = Product::create($this->validated($request));
+        $product = $this->saveProduct($request, new Product);
 
         // To the new product's own page, not back: "back" is the empty create
         // form, and the next thing anyone does is look at what they made.
@@ -262,9 +295,75 @@ class ProductsController extends CpController
         // brand's product is a 404, not an edit.
         $product = Product::query()->forBrand()->findOrFail($product);
 
-        $product->update($this->validated($request, $product));
+        $this->saveProduct($request, $product);
 
         return back()->with('message', __('statamic-products::messages.saved', ['name' => $product->name]));
+    }
+
+    private function variantVersion(Product $product): string
+    {
+        return hash('sha256', json_encode([
+            ['options' => array_column($product->options ?? [], 'values', 'name')] + $product->getAttributes(),
+            $product->variants->sortBy('id')->values()->map(function (ProductVariant $variant) use ($product) {
+                $variant->setRelation('product', $product);
+
+                return ['options' => $variant->options] + $variant->getAttributes();
+            }),
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    private function saveProduct(Request $request, Product $product): Product
+    {
+        SoldHandles::forget();
+        if ($product->exists) {
+            SoldHandles::prime([$product->handle, ...$product->variants->pluck('sku')->all()]);
+        }
+        try {
+            $data = $this->validated($request, $product->exists ? $product : null);
+        } finally {
+            SoldHandles::forget();
+        }
+        $input = $request->validate([
+            'options' => ['array', 'list', 'max:10'],
+            'variant_version' => ['string'],
+            'variants' => ['array', 'list', 'max:500'],
+            'variants.*.id' => ['required', 'integer', 'distinct'],
+            'variants.*.sku' => ['required', 'string', 'distinct', 'max:191', 'regex:/^(?=.*[a-z])[a-z0-9][a-z0-9_-]*$/'],
+            'variants.*.amount_cent' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
+            'variants.*.stock' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
+            'variants.*.active' => ['boolean'],
+        ], ['variants.*.sku.regex' => __('statamic-products::messages.sku_letter')]);
+
+        $id = $product->getKey();
+
+        return DB::transaction(function () use ($id, $data, $input) {
+            $product = new Product;
+            if ($id !== null) {
+                $product = Product::query()->forBrand()->lockForUpdate()->findOrFail($id);
+                $product->setRelation('variants', $product->variants()->lockForUpdate()->get());
+                if (($product->variants->isNotEmpty() || isset($input['variant_version']))
+                    && $this->variantVersion($product) !== ($input['variant_version'] ?? null)) {
+                    throw ValidationException::withMessages(['variants' => __('statamic-products::messages.stale_form')]);
+                }
+            }
+
+            $product->fill($data)->save();
+            foreach ($input['variants'] ?? [] as $i => $attributes) {
+                $variant = $product->variants->where('retired', false)->find($attributes['id']);
+                abort_unless($variant instanceof ProductVariant, 404);
+                unset($attributes['id']);
+                if ($variant->sku !== $attributes['sku'] && ProductVariant::where('sku', $attributes['sku'])->exists()) {
+                    throw ValidationException::withMessages(["variants.$i.sku" => __('statamic-products::messages.sku_taken')]);
+                }
+                $variant->update($attributes);
+            }
+
+            if (isset($input['options']) && $input['options'] !== ($product->options ?? [])) {
+                VariantOptions::sync($product, $input['options']);
+            }
+
+            return $product;
+        }, 3);
     }
 
     public function destroy(Request $request, int $product)
@@ -301,6 +400,10 @@ class ProductsController extends CpController
         // it is the one value the field may still hold. See
         // `Product::hasBeenSold()` for why a handle stops being editable.
         $frozenHandle = $product !== null && $product->hasBeenSold() ? $product->handle : null;
+
+        if ($request->input('type') === Product::TYPE_PHYSICAL) {
+            $request->mergeIfMissing(['gpsr_outside_eu' => $product->gpsr_outside_eu ?? false]);
+        }
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:191'],
@@ -366,7 +469,15 @@ class ProductsController extends CpController
             // and a wrong default here surfaces as a tax line nobody checked.
             // `false` counts as present for `required`, so both answers pass
             // and only silence fails.
-            'digital' => ['required', 'boolean'],
+            'tax_class' => ['exclude_unless:type,physical', 'nullable', 'string', 'max:191'],
+            'price_bound' => ['exclude_unless:type,physical', 'boolean'],
+            'gpsr_manufacturer' => ['exclude_unless:type,physical', 'required', 'string', 'max:255'],
+            'gpsr_address' => ['exclude_unless:type,physical', 'required', 'string', 'max:2000'],
+            'gpsr_email' => ['exclude_unless:type,physical', 'required', 'email', 'max:255'],
+            'gpsr_outside_eu' => ['exclude_unless:type,physical', 'boolean'],
+            'gpsr_eu_responsible' => ['exclude_unless:type,physical', 'required_if:gpsr_outside_eu,true,1', 'nullable', 'string', 'max:2000'],
+            'gpsr_safety_instructions' => ['exclude_unless:type,physical', 'nullable', 'string', 'max:10000'],
+            'digital' => ['exclude_if:type,physical', 'required', 'boolean'],
             'grants' => ['nullable', 'array'],
             // `nullable`, because core's `ConvertEmptyStringsToNull` middleware
             // has already turned the blank rows of a half-filled repeater into
@@ -419,9 +530,11 @@ class ProductsController extends CpController
         // answer 200. The addon's own form sends every field, so the form never
         // saw it; anything else patching a price did.
         //
-        // `digital` is not in this list because it is `required`: it is either
-        // present or the request never got here.
-        $data['digital'] = $request->boolean('digital');
+        // Physical goods always have a known supply type.
+        if ($data['type'] === Product::TYPE_PHYSICAL && ! $request->boolean('gpsr_outside_eu')) {
+            $data['gpsr_eu_responsible'] = null;
+        }
+        $data['digital'] = $data['type'] !== Product::TYPE_PHYSICAL && $request->boolean('digital');
         if ($request->has('currency')) {
             $data['currency'] = ($data['currency'] ?? null) ? strtoupper($data['currency']) : null;
         } else {
@@ -506,7 +619,9 @@ class ProductsController extends CpController
         // fifty queries for a question that is one `whereIn`. Primed here and
         // not inside the resource, so it is certainly done before the first row
         // is built rather than probably.
-        SoldHandles::prime($page->getCollection()->pluck('handle')->all());
+        $rows = $page->getCollection();
+        $rows->load('variants');
+        SoldHandles::prime([...$rows->pluck('handle')->all(), ...$rows->pluck('variants')->flatten()->pluck('sku')->all()]);
 
         // Dieselbe Rechnung fuer die Zeiger: sonst kostet jede Zeile eine
         // `Schema::hasTable()` plus eine eigene Abfrage.
@@ -601,6 +716,28 @@ class ProductsController extends CpController
             'field_trial_amount' => __('statamic-products::messages.field_trial_amount'),
             'field_currency' => __('statamic-products::messages.field_currency'),
             'field_currency_help' => __('statamic-products::messages.field_currency_help'),
+            'tax_class' => __('statamic-products::messages.tax_class'),
+            'price_bound' => __('statamic-products::messages.price_bound'),
+            'gpsr_manufacturer' => __('statamic-products::messages.gpsr_manufacturer'),
+            'gpsr_address' => __('statamic-products::messages.gpsr_address'),
+            'gpsr_email' => __('statamic-products::messages.gpsr_email'),
+            'gpsr_outside_eu' => __('statamic-products::messages.gpsr_outside_eu'),
+            'gpsr_eu_responsible' => __('statamic-products::messages.gpsr_eu_responsible'),
+            'gpsr_safety_instructions' => __('statamic-products::messages.gpsr_safety_instructions'),
+            'option_name' => __('statamic-products::messages.option_name'),
+            'option_values' => __('statamic-products::messages.option_values'),
+            'add_value' => __('statamic-products::messages.add_value'),
+            'remove_value' => __('statamic-products::messages.remove_value'),
+            'add_option' => __('statamic-products::messages.add_option'),
+            'remove_option' => __('statamic-products::messages.remove_option'),
+            'option_help' => __('statamic-products::messages.option_help'),
+            'sku' => __('statamic-products::messages.sku'),
+            'stock' => __('statamic-products::messages.stock'),
+            'variant_price' => __('statamic-products::messages.variant_price'),
+            'combination' => __('statamic-products::messages.combination'),
+            'variant_retired' => __('statamic-products::messages.variant_retired'),
+            'variant_help' => __('statamic-products::messages.variant_help'),
+            'variant_active' => __('statamic-products::messages.variant_active'),
             'field_digital' => __('statamic-products::messages.field_digital'),
             'field_digital_help' => __('statamic-products::messages.field_digital_help'),
             'digital_yes' => __('statamic-products::messages.digital_yes'),
