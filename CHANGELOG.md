@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.20.0 — 2026-12-20
+
+Requires `goldnead/statamic-payments` ^1.34.
+
+### Added
+
+- Physical products and individual SKUs support stock reservations through Payments 1.34. Blank stock is unlimited. The catalogue reports `available` after reservations. Payment fulfilment deducts stock once.
+- Use `app(\Goldnead\StatamicProducts\Support\Inventory::class)->restock($sku, $quantity, $reason)` for returns. Stock movements include manual adjustments with the Control Panel user ID.
+- Set an alert threshold per variant and filter products by low stock. `Goldnead\StatamicProducts\Events\StockRunningLow` fires after commit when on-hand stock falls below the threshold. Reaching the threshold resets the alert.
+
+### Fixed
+
+- Reserve, release and sell stock with conditional updates in ID order within each table, products first. Products without a database row or stock limit create no reservations.
+- Check current reservations before renaming or deleting products and variants. Log low-stock listener failures after commit so payment fulfilment can continue.
+- Keep stock checks and deletion in one transaction. Read current reservations even inside an older transaction and restock only the resolved product or variant.
+- Restore missing movement indexes when restarting a partial stock migration.
+- A product row shadowed by the configured catalogue keeps its stock: the configured product is what was sold.
+
+### Known limits
+
+- Renaming a SKU, or switching it from unlimited to limited, in the same instant as a checkout can leave that checkout unreserved.
+- Under MySQL a release racing a new checkout can deadlock. InnoDB rolls back one side whole, so no stock is lost; the request fails and is retried by the customer, Stripe or the sweep.
+
+### Upgrading
+
+- Run the migrations before accepting orders. The stock migration can resume after a partial run. The follow-up migration records which payments already have stock reservations.
+- Set `statamic-products.manage_stock` to `false` to stop new reservations and report all items as available. The binding stays active so existing holds can still be released or sold.
+
 ## 1.19.0 — 2026-12-20
 
 ### Added

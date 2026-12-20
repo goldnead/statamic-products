@@ -7,6 +7,7 @@ use Goldnead\BrandContext\Map\MapObjectRegistry;
 use Goldnead\Entitlements\Contracts\PackageResolver;
 use Goldnead\Entitlements\Support\NullPackageResolver;
 use Goldnead\Entitlements\Support\ProductCatalog;
+use Goldnead\StatamicPayments\Contracts\HoldsStock;
 use Goldnead\StatamicPayments\Cp\SuiteNav;
 use Goldnead\StatamicPayments\Support\Brands;
 use Goldnead\StatamicPayments\Support\Catalogue;
@@ -18,6 +19,7 @@ use Goldnead\StatamicProducts\Models\ProductVariant;
 use Goldnead\StatamicProducts\Support\AccessGraph;
 use Goldnead\StatamicProducts\Support\AccessPackageResolver;
 use Goldnead\StatamicProducts\Support\GrantableAccesses;
+use Goldnead\StatamicProducts\Support\Inventory;
 use Goldnead\StatamicProducts\Support\Setup;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -50,6 +52,8 @@ class ServiceProvider extends AddonServiceProvider
     public function register()
     {
         parent::register();
+
+        $this->app->bindIf(HoldsStock::class, Inventory::class);
 
         // Registered here rather than in `bootAddon()`, which only runs when
         // the addon is discovered through the manifest. Without it a product

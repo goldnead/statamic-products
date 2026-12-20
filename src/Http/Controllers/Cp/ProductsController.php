@@ -8,6 +8,7 @@ use Goldnead\StatamicProducts\Http\Resources\Cp\ProductsCollection;
 use Goldnead\StatamicProducts\Models\Access;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Models\ProductVariant;
+use Goldnead\StatamicProducts\Support\Inventory;
 use Goldnead\StatamicProducts\Support\ProductContext;
 use Goldnead\StatamicProducts\Support\RefTarget;
 use Goldnead\StatamicProducts\Support\Setup;
@@ -21,6 +22,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use Statamic\Facades\Scope;
 use Statamic\Http\Controllers\CP\CpController;
 use Statamic\Http\Requests\FilteredRequest;
 use Statamic\Query\Scopes\Filters\Concerns\QueriesFilters;
@@ -61,6 +63,7 @@ class ProductsController extends CpController
         $unknowable = $counts['unknowable'];
 
         return Inertia::render('statamic-products::Products/Index', [
+            'filters' => Scope::filters(self::SCOPE),
             'listingUrl' => cp_route('utilities.products'),
             'createUrl' => cp_route('utilities.products.create'),
             'sortColumn' => 'name',
@@ -241,12 +244,13 @@ class ProductsController extends CpController
                     'label' => $variant->label($product),
                 ])->all(),
                 'values' => $row['edit_values'] + [
+                    'stock' => $product->stock,
                     'variant_version' => $this->variantVersion($product),
                     'options' => array_map(fn ($axis) => $axis + [
                         'original_name' => $axis['name'], 'originals' => $axis['values'],
                     ], $product->options ?? []),
                     'variants' => $product->variants->where('retired', false)->values()->map(fn (ProductVariant $variant) => [
-                        ...$variant->only(['id', 'sku', 'amount_cent', 'stock', 'active']),
+                        ...$variant->only(['id', 'sku', 'amount_cent', 'stock', 'stock_threshold', 'active']),
                         'label' => $variant->label($product),
                         'options' => $variant->options,
                         'sold' => $variant->hasBeenSold(),
@@ -330,6 +334,7 @@ class ProductsController extends CpController
             'variants.*.id' => ['required', 'integer', 'distinct'],
             'variants.*.sku' => ['required', 'string', 'distinct', 'max:191', 'regex:/^(?=.*[a-z])[a-z0-9][a-z0-9_-]*$/'],
             'variants.*.amount_cent' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
+            'variants.*.stock_threshold' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'variants.*.stock' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
             'variants.*.active' => ['boolean'],
         ], ['variants.*.sku.regex' => __('statamic-products::messages.sku_letter')]);
@@ -347,7 +352,13 @@ class ProductsController extends CpController
                 }
             }
 
-            $product->fill($data)->save();
+            $inventory = app(Inventory::class);
+            $userId = (string) auth()->id();
+            $before = $product->stock;
+            $product->fill($data);
+            $this->checkReservedStock($product, 'stock');
+            $product->save();
+            $inventory->manual($product, $before, $userId);
             foreach ($input['variants'] ?? [] as $i => $attributes) {
                 $variant = $product->variants->where('retired', false)->find($attributes['id']);
                 abort_unless($variant instanceof ProductVariant, 404);
@@ -355,7 +366,11 @@ class ProductsController extends CpController
                 if ($variant->sku !== $attributes['sku'] && ProductVariant::where('sku', $attributes['sku'])->exists()) {
                     throw ValidationException::withMessages(["variants.$i.sku" => __('statamic-products::messages.sku_taken')]);
                 }
-                $variant->update($attributes);
+                $before = $variant->stock;
+                $variant->fill($attributes);
+                $this->checkReservedStock($variant, "variants.$i.stock");
+                $variant->save();
+                $inventory->manual($variant, $before, $userId);
             }
 
             if (isset($input['options']) && $input['options'] !== ($product->options ?? [])) {
@@ -364,6 +379,13 @@ class ProductsController extends CpController
 
             return $product;
         }, 3);
+    }
+
+    private function checkReservedStock(Product|ProductVariant $item, string $field): void
+    {
+        if ($item->stock !== null && $item->stock < $item->stock_held) {
+            throw ValidationException::withMessages([$field => __('statamic-products::messages.stock_reserved')]);
+        }
     }
 
     public function destroy(Request $request, int $product)
@@ -384,7 +406,11 @@ class ProductsController extends CpController
             ]);
         }
 
-        $product->delete();
+        DB::transaction(function () use ($product) {
+            $locked = Product::query()->forBrand()->lockForUpdate()->findOrFail($product->id);
+            $locked->variants()->lockForUpdate()->get();
+            $locked->delete();
+        });
 
         // Not back: back is the detail page of a row that no longer exists.
         return redirect(cp_route('utilities.products'))
@@ -474,6 +500,7 @@ class ProductsController extends CpController
             'gpsr_manufacturer' => ['exclude_unless:type,physical', 'required', 'string', 'max:255'],
             'gpsr_address' => ['exclude_unless:type,physical', 'required', 'string', 'max:2000'],
             'gpsr_email' => ['exclude_unless:type,physical', 'required', 'email', 'max:255'],
+            'stock' => ['exclude_unless:type,physical', 'nullable', 'integer', 'min:0', 'max:2147483647'],
             'gpsr_outside_eu' => ['exclude_unless:type,physical', 'boolean'],
             'gpsr_eu_responsible' => ['exclude_unless:type,physical', 'required_if:gpsr_outside_eu,true,1', 'nullable', 'string', 'max:2000'],
             'gpsr_safety_instructions' => ['exclude_unless:type,physical', 'nullable', 'string', 'max:10000'],
@@ -732,6 +759,7 @@ class ProductsController extends CpController
             'remove_option' => __('statamic-products::messages.remove_option'),
             'option_help' => __('statamic-products::messages.option_help'),
             'sku' => __('statamic-products::messages.sku'),
+            'stock_threshold' => __('statamic-products::messages.stock_threshold'),
             'stock' => __('statamic-products::messages.stock'),
             'variant_price' => __('statamic-products::messages.variant_price'),
             'combination' => __('statamic-products::messages.combination'),

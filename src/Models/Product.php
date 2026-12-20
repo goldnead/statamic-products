@@ -39,6 +39,8 @@ use Throwable;
  * @property int $id
  * @property string $handle
  * @property string $name
+ * @property int|null $stock
+ * @property int $stock_held
  * @property string $type
  * @property string|null $ref
  * @property int $amount_cent
@@ -124,6 +126,7 @@ class Product extends Model
     protected function casts(): array
     {
         return [
+            'stock' => 'integer', 'stock_held' => 'integer',
             'amount_cent' => 'integer',
             'times' => 'integer',
             'trial_days' => 'integer',
@@ -139,12 +142,21 @@ class Product extends Model
         ];
     }
 
+    private function hasReservedStock(): bool
+    {
+        return self::whereKey($this->getKey())->lockForUpdate()->value('stock_held') > 0;
+    }
+
     protected static function booted(): void
     {
         static::saving(function (self $product): void {
             if ($product->type === self::TYPE_PHYSICAL) {
                 $product->digital = false;
                 $product->ref = null;
+            }
+
+            if ($product->isDirty(['handle', 'options']) && $product->exists && $product->hasReservedStock()) {
+                throw ValidationException::withMessages(['handle' => __('statamic-products::messages.stock_reserved')]);
             }
 
             if ($product->isDirty('handle') && ProductVariant::where('sku', $product->handle)->exists()) {
@@ -155,6 +167,9 @@ class Product extends Model
         static::deleting(function (self $product): void {
             SoldHandles::forget();
             $product->unsetRelation('variants');
+            if ($product->hasReservedStock() || $product->variants()->orderBy('id')->lockForUpdate()->pluck('stock_held')->contains(fn ($held) => $held > 0)) {
+                throw ValidationException::withMessages(['handle' => __('statamic-products::messages.stock_reserved')]);
+            }
             if ($product->hasSoldVariant()) {
                 throw ValidationException::withMessages(['handle' => __('statamic-products::messages.delete_refused_sold')]);
             }
@@ -282,6 +297,7 @@ class Product extends Model
 
         if ($this->type === self::TYPE_PHYSICAL) {
             $entry['type'] = self::TYPE_PHYSICAL;
+            $entry['available'] = ! config('statamic-products.manage_stock', true) || $this->stock === null || $this->stock > $this->stock_held;
             if (filled($this->tax_class)) {
                 $entry['tax_class'] = $this->tax_class;
             }

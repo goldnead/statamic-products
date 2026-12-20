@@ -11,6 +11,9 @@ use Illuminate\Validation\ValidationException;
  * @property array<string, string> $options
  * @property int|null $amount_cent
  * @property int|null $stock
+ * @property int $stock_held
+ * @property int|null $stock_threshold
+ * @property bool $stock_low
  * @property bool $retired
  * @property bool $active
  * @property-read Product $product
@@ -23,7 +26,7 @@ class ProductVariant extends Model
 
     protected function casts(): array
     {
-        return ['options' => 'array', 'retired' => 'boolean', 'active' => 'boolean', 'amount_cent' => 'integer', 'stock' => 'integer'];
+        return ['options' => 'array', 'retired' => 'boolean', 'active' => 'boolean', 'amount_cent' => 'integer', 'stock' => 'integer', 'stock_held' => 'integer', 'stock_threshold' => 'integer', 'stock_low' => 'boolean'];
     }
 
     public function product(): BelongsTo
@@ -31,9 +34,18 @@ class ProductVariant extends Model
         return $this->belongsTo(Product::class);
     }
 
+    private function hasReservedStock(): bool
+    {
+        return self::whereKey($this->getKey())->lockForUpdate()->value('stock_held') > 0;
+    }
+
     protected static function booted(): void
     {
         static::saving(function (self $variant): void {
+            if ($variant->isDirty(['sku', 'product_id']) && $variant->exists && $variant->hasReservedStock()) {
+                throw ValidationException::withMessages(['sku' => __('statamic-products::messages.stock_reserved')]);
+            }
+
             if ($variant->exists && $variant->isDirty(['sku', 'product_id', 'options']) && $variant->hasBeenSold()) {
                 throw ValidationException::withMessages(['sku' => __('statamic-products::messages.handle_frozen')]);
             }
@@ -49,6 +61,10 @@ class ProductVariant extends Model
         });
 
         static::deleting(function (self $variant): void {
+            if ($variant->hasReservedStock()) {
+                throw ValidationException::withMessages(['options' => __('statamic-products::messages.stock_reserved')]);
+            }
+
             if ($variant->hasBeenSold()) {
                 throw ValidationException::withMessages(['options' => __('statamic-products::messages.sold_options')]);
             }
@@ -85,7 +101,10 @@ class ProductVariant extends Model
 
         return [
             'handle' => $this->sku,
+            'available' => ! config('statamic-products.manage_stock', true) || $this->stock === null || $this->stock > $this->stock_held,
             'product' => $product->handle,
+            // Payments 1.34 otherwise takes the parent handle as the physical item.
+            'products' => [$this->sku],
             'name' => mb_substr($product->name, 0, 191 - mb_strlen($suffix)).$suffix,
             'amount_cent' => $this->amount_cent ?? $product->amount_cent,
         ] + $product->toCatalogueEntry();
