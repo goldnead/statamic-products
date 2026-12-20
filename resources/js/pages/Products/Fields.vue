@@ -212,7 +212,7 @@ function numberOrNull(key, value, target = props.form) {
                                     <div v-if="form.variants.length || product?.retired_variants?.length" class="overflow-x-auto">
                                         <Table>
                                             <TableColumns>
-                                                <TableColumn class="whitespace-normal! wrap-anywhere">{{ t.combination }}</TableColumn>
+                                                <TableColumn class="min-w-32 whitespace-normal! break-words">{{ t.combination }}</TableColumn>
                                                 <TableColumn>{{ t.sku }}</TableColumn>
                                                 <TableColumn>{{ t.variant_price }}</TableColumn>
                                                 <TableColumn>{{ t.stock }}</TableColumn>
@@ -220,8 +220,8 @@ function numberOrNull(key, value, target = props.form) {
                                             </TableColumns>
                                             <TableRows>
                                                 <TableRow v-for="{ variant, label } in rows" :key="variant.id">
-                                                    <TableCell class="whitespace-normal! wrap-anywhere">{{ label }}</TableCell>
-                                                    <TableCell class="min-w-48">
+                                                    <TableCell class="min-w-32 whitespace-normal! break-words">{{ label }}</TableCell>
+                                                    <TableCell class="min-w-40">
                                                         <label class="sr-only" :for="'variant-sku-' + variant.id">{{ label }} · {{ t.sku }}</label>
                                                         <Input v-model="variant.sku" size="sm" :disabled="variant.sold" :id="'variant-sku-' + variant.id" />
                                                     </TableCell>
