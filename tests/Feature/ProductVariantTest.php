@@ -334,6 +334,72 @@ class ProductVariantTest extends TestCase
     }
 
     #[Test]
+    public function cp_shows_retired_variants_outside_editable_values(): void
+    {
+        $product = Product::create($this->shirt);
+        VariantOptions::sync($product, $this->sizes);
+        $variant = $product->variants->firstWhere('sku', 'shirt-s');
+        $variant->update(['active' => false, 'retired' => true]);
+
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())
+            ->get('/cp/utilities/products/'.$product->id)->assertInertia(fn ($page) => $page
+            ->where('product.retired_variants', [['id' => $variant->id, 'sku' => 'shirt-s', 'label' => 'S']])
+            ->has('product.values.variants', 5)
+            ->missing('product.values.retired_variants'));
+    }
+
+    #[Test]
+    public function cp_keeps_variant_identity_when_sorting_options_and_renaming_a_moved_tag(): void
+    {
+        $product = Product::create($this->shirt);
+        VariantOptions::sync($product, [...$this->sizes, ['name' => 'Colour', 'values' => ['Red', 'Blue', 'Green']]]);
+        $url = '/cp/utilities/products/'.$product->id;
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save());
+        $values = $this->get($url)->inertiaProps('product.values');
+        $this->assertCount(18, $values['variants']);
+        $index = array_search('shirt-m-blue', array_column($values['variants'], 'sku'), true);
+        $values['variants'][$index]['amount_cent'] = 1299;
+        $values['variants'][$index]['stock'] = 0;
+        $values['variants'][$index]['active'] = false;
+        $values['options'] = array_reverse($values['options']);
+        $values['options'][1]['name'] = 'Größe';
+        $values['options'][1]['originals'] = ['M', 'XS', 'S', 'L', 'XL', 'XXL'];
+        $values['options'][1]['values'] = ['Medium', 'XS', 'S', 'L', 'XL', 'XXL'];
+        $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
+
+        $rows = $this->get($url)->inertiaProps('product.values.variants');
+        $this->assertCount(18, $rows);
+        $this->assertSame(array_replace($values['variants'][$index], ['label' => 'Blue, Medium', 'options' => ['Colour' => 'Blue', 'Größe' => 'Medium']]),
+            collect($rows)->firstWhere('id', $values['variants'][$index]['id']));
+    }
+
+    #[Test]
+    public function cp_interleaves_new_combinations_in_saved_option_order(): void
+    {
+        $product = Product::create($this->shirt);
+        VariantOptions::sync($product, [
+            ['name' => 'Size', 'values' => ['S', 'M', 'L', 'XL']],
+            ['name' => 'Colour', 'values' => ['Black']],
+        ]);
+        $url = '/cp/utilities/products/'.$product->id;
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save());
+        $values = $this->get($url)->inertiaProps('product.values');
+        $values['options'][0]['originals'] = $values['options'][0]['values'] = ['XL', 'S', 'M', 'L'];
+        $values['options'][1]['values'][] = 'White';
+        $values['options'][1]['originals'][] = null;
+        $values['variants'][3]['amount_cent'] = 1299;
+        $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
+
+        $rows = $this->get($url)->inertiaProps('product.values.variants');
+        $this->assertSame([
+            'XL, Black', 'XL, White', 'S, Black', 'S, White',
+            'M, Black', 'M, White', 'L, Black', 'L, White',
+        ], array_column($rows, 'label'));
+        $this->assertSame(1299, $rows[0]['amount_cent']);
+        $this->assertNull($rows[1]['amount_cent']);
+    }
+
+    #[Test]
     public function cp_distinguishes_renaming_from_replacing_a_value(): void
     {
         $product = Product::create($this->shirt);

@@ -226,10 +226,20 @@ class ProductsController extends CpController
         // warnings that belong on top of it (pointer gone, config wins).
         $row = (new ListedProduct($product))->toArray($request);
 
+        // The saved axes define the row order, including combinations added later.
+        $positions = [];
+        foreach ($product->options ?? [] as $axis) {
+            $positions[$axis['name']] = array_flip($axis['values']);
+        }
+
         return Inertia::render('statamic-products::Products/Show', [
             'product' => [
                 'id' => $product->id,
                 'name' => $product->name,
+                'retired_variants' => $product->variants->where('retired', true)->values()->map(fn (ProductVariant $variant) => [
+                    ...$variant->only(['id', 'sku']),
+                    'label' => $variant->label($product),
+                ])->all(),
                 'values' => $row['edit_values'] + [
                     'variant_version' => $this->variantVersion($product),
                     'options' => array_map(fn ($axis) => $axis + [
@@ -238,8 +248,16 @@ class ProductsController extends CpController
                     'variants' => $product->variants->where('retired', false)->values()->map(fn (ProductVariant $variant) => [
                         ...$variant->only(['id', 'sku', 'amount_cent', 'stock', 'active']),
                         'label' => $variant->label($product),
+                        'options' => $variant->options,
                         'sold' => $variant->hasBeenSold(),
-                    ])->all(),
+                    ])->sortBy(function ($row) use ($positions) {
+                        $rank = [];
+                        foreach ($positions as $axis => $values) {
+                            $rank[] = $values[$row['options'][$axis]];
+                        }
+
+                        return $rank;
+                    })->values()->all(),
                 ],
                 'ref_missing' => $row['ref_missing'],
                 'shadowed' => $row['shadowed'],
@@ -716,6 +734,9 @@ class ProductsController extends CpController
             'sku' => __('statamic-products::messages.sku'),
             'stock' => __('statamic-products::messages.stock'),
             'variant_price' => __('statamic-products::messages.variant_price'),
+            'combination' => __('statamic-products::messages.combination'),
+            'variant_retired' => __('statamic-products::messages.variant_retired'),
+            'variant_help' => __('statamic-products::messages.variant_help'),
             'variant_active' => __('statamic-products::messages.variant_active'),
             'field_digital' => __('statamic-products::messages.field_digital'),
             'field_digital_help' => __('statamic-products::messages.field_digital_help'),

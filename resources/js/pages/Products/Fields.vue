@@ -22,9 +22,13 @@
  *
  * `form` wird direkt bearbeitet, statt ueber zwanzig `v-model`-Leitungen.
  */
+import { SortableList } from '@statamic/cms';
+import { variantRows } from './optionTags.js';
+import OptionRow from './OptionRow.vue';
 import { computed, ref, useSlots, watch } from 'vue';
 import {
     Alert, Button, CardPanel, Combobox, Field, Input, Select, Switch, Textarea,
+    Table, TableCell, TableColumn, TableColumns, TableRow, TableRows,
     TabContent, TabList, TabTrigger, Tabs,
 } from '@statamic/cms/ui';
 
@@ -110,8 +114,19 @@ const grantOptions = computed(() => [
     ...unresolvedGrants.value.map((slug) => ({ value: slug, label: slug })),
 ]);
 
-function numberOrNull(key, value) {
-    props.form[key] = value === '' || value === null ? null : Number(value);
+// A new form after saving also brings new originals. Remount its rows, but
+// keep each row mounted when the user changes the order or name.
+const optionKeys = new WeakMap();
+let nextKey = 0;
+function optionKey(option) {
+    if (!optionKeys.has(option)) optionKeys.set(option, nextKey++);
+    return optionKeys.get(option);
+}
+
+const rows = computed(() => variantRows(props.form.variants, props.form.options));
+
+function numberOrNull(key, value, target = props.form) {
+    target[key] = value === '' || value === null ? null : Number(value);
 }
 </script>
 
@@ -180,35 +195,62 @@ function numberOrNull(key, value) {
                                 </template>
 
                                 <div class="space-y-4">
-                                    <p v-if="form.options.length" class="text-sm">{{ t.option_help }}</p>
-                                    <div v-for="(option, i) in form.options" :key="i" class="space-y-2">
-                                        <Field :label="t.option_name" required>
-                                            <Input v-model="option.name" />
-                                        </Field>
-                                        <Field :label="t.option_values" required>
-                                            <div v-for="(_, j) in option.values" :key="j" class="flex gap-2 mb-2">
-                                                <Input v-model="option.values[j]" />
-                                                <Button :text="t.remove_value" @click="option.values.splice(j, 1); option.originals.splice(j, 1)" />
+                                    <template v-if="form.options.length">
+                                        <p class="text-sm">{{ t.option_help }}</p>
+                                        <SortableList v-model="form.options" item-class="product-option" handle-class="option-handle" vertical :distance="5" :mirror="false">
+                                            <div class="space-y-3">
+                                                <OptionRow
+                                                    v-for="(option, i) in form.options" :key="optionKey(option)"
+                                                    class="product-option" :option="option" :t="t"
+                                                    @remove="form.options.splice(i, 1)"
+                                                />
                                             </div>
-                                            <Button :text="t.add_value" @click="option.values.push(''); option.originals.push(null)" />
-                                        </Field>
-                                        <Button :text="t.remove_option" @click="form.options.splice(i, 1)" />
-                                    </div>
-                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [''], original_name: null, originals: [null] })" />
+                                        </SortableList>
+                                    </template>
+                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [], original_name: null, originals: [] })" />
                                     <Alert v-for="key in Object.keys(errors).filter(k => /^(options|variants|sku)(\.|$)/.test(k))" :key="key" variant="error" :text="errors[key]" />
-                                    <div v-for="variant in form.variants" :key="variant.id" class="space-y-2">
-                                        <Field :label="variant.label + ' · ' + t.sku">
-                                            <Input v-model="variant.sku" :disabled="variant.sold" />
-                                        </Field>
-                                        <Field :label="t.variant_price">
-                                            <Input v-model="variant.amount_cent" type="number" min="0" />
-                                        </Field>
-                                        <Field :label="t.stock">
-                                            <Input v-model="variant.stock" type="number" min="0" />
-                                        </Field>
-                                        <Field :label="t.variant_active">
-                                            <Switch v-model="variant.active" />
-                                        </Field>
+                                    <div v-if="form.variants.length || product?.retired_variants?.length" class="overflow-x-auto">
+                                        <Table>
+                                            <TableColumns>
+                                                <TableColumn class="whitespace-normal! wrap-anywhere">{{ t.combination }}</TableColumn>
+                                                <TableColumn>{{ t.sku }}</TableColumn>
+                                                <TableColumn>{{ t.variant_price }}</TableColumn>
+                                                <TableColumn>{{ t.stock }}</TableColumn>
+                                                <TableColumn>{{ t.variant_active }}</TableColumn>
+                                            </TableColumns>
+                                            <TableRows>
+                                                <TableRow v-for="{ variant, label } in rows" :key="variant.id">
+                                                    <TableCell class="whitespace-normal! wrap-anywhere">{{ label }}</TableCell>
+                                                    <TableCell class="min-w-48">
+                                                        <label class="sr-only" :for="'variant-sku-' + variant.id">{{ label }} · {{ t.sku }}</label>
+                                                        <Input v-model="variant.sku" size="sm" :disabled="variant.sold" :id="'variant-sku-' + variant.id" />
+                                                    </TableCell>
+                                                    <TableCell class="w-40 min-w-36">
+                                                        <label class="sr-only" :for="'variant-price-' + variant.id">{{ label }} · {{ t.variant_price }}</label>
+                                                        <Input
+                                                            :model-value="variant.amount_cent" size="sm" type="number" min="0"
+                                                            :id="'variant-price-' + variant.id"
+                                                            :append="form.currency || context.currency"
+                                                            @update:model-value="numberOrNull('amount_cent', $event, variant)"
+                                                        />
+                                                    </TableCell>
+                                                    <TableCell class="w-20 min-w-20">
+                                                        <label class="sr-only" :for="'variant-stock-' + variant.id">{{ label }} · {{ t.stock }}</label>
+                                                        <Input v-model="variant.stock" size="sm" type="number" min="0" :id="'variant-stock-' + variant.id" />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <label class="sr-only" :for="'variant-active-' + variant.id">{{ label }} · {{ t.variant_active }}</label>
+                                                        <Switch v-model="variant.active" size="sm" :id="'variant-active-' + variant.id" />
+                                                    </TableCell>
+                                                </TableRow>
+                                                <TableRow v-for="variant in product?.retired_variants" :key="variant.id" class="text-gray-500 dark:text-gray-400">
+                                                    <TableCell>{{ variant.label }}</TableCell>
+                                                    <TableCell>{{ variant.sku }}</TableCell>
+                                                    <TableCell colspan="3">{{ t.variant_retired }}</TableCell>
+                                                </TableRow>
+                                            </TableRows>
+                                        </Table>
+                                        <p v-if="form.variants.length" class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t.variant_help }}</p>
                                     </div>
                                 </div>
 
