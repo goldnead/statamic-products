@@ -186,11 +186,15 @@ function numberOrNull(key, value) {
                                             <Input v-model="option.name" />
                                         </Field>
                                         <Field :label="t.option_values" required>
-                                            <Combobox v-model="option.values" :options="option.values.map(value => ({ value, label: value }))" multiple searchable taggable clearable />
+                                            <div v-for="(_, j) in option.values" :key="j" class="flex gap-2 mb-2">
+                                                <Input v-model="option.values[j]" />
+                                                <Button :text="t.remove_value" @click="option.values.splice(j, 1); option.originals.splice(j, 1)" />
+                                            </div>
+                                            <Button :text="t.add_value" @click="option.values.push(''); option.originals.push(null)" />
                                         </Field>
                                         <Button :text="t.remove_option" @click="form.options.splice(i, 1)" />
                                     </div>
-                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [] })" />
+                                    <Button :text="t.add_option" @click="form.options.push({ name: '', values: [''], original_name: null, originals: [null] })" />
                                     <Alert v-for="key in Object.keys(errors).filter(k => /^(options|variants|sku)(\.|$)/.test(k))" :key="key" variant="error" :text="errors[key]" />
                                     <div v-for="variant in form.variants" :key="variant.id" class="space-y-2">
                                         <Field :label="variant.label + ' · ' + t.sku">

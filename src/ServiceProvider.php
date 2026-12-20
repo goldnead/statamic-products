@@ -28,6 +28,8 @@ use Throwable;
 
 class ServiceProvider extends AddonServiceProvider
 {
+    private ?bool $variantTable = null;
+
     protected $viewNamespace = 'statamic-products';
 
     /**
@@ -161,31 +163,36 @@ class ServiceProvider extends AddonServiceProvider
      */
     protected function bootCatalogue(): self
     {
-        Catalogue::extend(function (string $handle): ?array {
+        $hasVariants = fn () => $this->variantTable ??= Schema::hasTable('product_variants');
+        Catalogue::extend(function (string $handle) use ($hasVariants): ?array {
             // Cheap and early. `find()` is called once per row of a listing and
             // several times per invoice, and most of those handles are not ours.
             if ($handle === '') {
                 return null;
             }
 
-            return $this->safely('resolve a product', function () use ($handle) {
-                $product = Product::where('handle', $handle)->where('active', true)->first();
-                if (! Schema::hasTable('product_variants')) {
+            return $this->safely('resolve a product', function () use ($handle, $hasVariants) {
+                $variants = $hasVariants();
+                $product = Product::query()->where('handle', $handle)->where('active', true)
+                    ->when($variants, fn ($query) => $query->withExists([
+                        'variants' => fn ($q) => $q->where('retired', false),
+                    ]))->first();
+                if (! $variants) {
                     return $product && ! $product->options ? $product->toCatalogueEntry() : null;
                 }
                 if ($product) {
-                    return $product->variants()->exists() ? null : $product->toCatalogueEntry();
+                    return $product->getAttribute('variants_exists') ? null : $product->toCatalogueEntry();
                 }
 
-                $variant = ProductVariant::with('product')->where('sku', $handle)->where('active', true)->first();
+                $variant = ProductVariant::with('product')->where('sku', $handle)->where('retired', false)->where('active', true)->first();
 
                 return $variant?->product?->active ? $variant->toCatalogueEntry() : null;
             });
         });
 
-        Catalogue::contribute(fn (): array => $this->safely('list products', function (): array {
-            $variants = Schema::hasTable('product_variants');
-            $query = Product::where('active', true)->when($variants, fn ($query) => $query->with('variants'));
+        Catalogue::contribute(fn (): array => $this->safely('list products', function () use ($hasVariants): array {
+            $variants = $hasVariants();
+            $query = Product::where('active', true)->when($variants, fn ($query) => $query->with(['variants' => fn ($q) => $q->where('retired', false)]));
 
             // Fail-closed, and it is the right failure for a picker: in
             // multi-brand mode with no brand current, an unscoped list would

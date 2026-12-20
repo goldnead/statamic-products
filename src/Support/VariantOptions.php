@@ -11,12 +11,15 @@ use Illuminate\Validation\ValidationException;
 
 class VariantOptions
 {
-    /** @param list<array{name:string, values:list<string>}> $options */
+    /** @param list<array{name:string, values:list<string>, original_name?:?string, originals?:list<?string>}> $options */
     public static function sync(Product $product, array $options): void
     {
         Validator::make(['options' => $options], [
             'options' => ['list', 'max:10'],
-            'options.*' => ['array:name,values'],
+            'options.*' => ['array:name,values,original_name,originals'],
+            'options.*.original_name' => ['nullable', 'string'],
+            'options.*.originals' => ['list', 'max:500'],
+            'options.*.originals.*' => ['nullable', 'string'],
             'options.*.name' => ['required', 'string', 'distinct:ignore_case', 'max:100'],
             'options.*.values' => ['required', 'array', 'list', 'max:500'],
             'options.*.values.*' => ['required', 'string', 'max:100'],
@@ -37,81 +40,104 @@ class VariantOptions
             $rows = $next;
         }
 
-        DB::transaction(function () use ($product, $options, $rows) {
-            $previous = $product->options ?? [];
-            $names = self::mapping(array_column($previous, 'name'), array_column($options, 'name'));
-            $byName = array_column($options, 'values', 'name');
-            $values = [];
-            foreach ($previous as $option) {
-                $name = $option['name'];
-                $values[$name] = isset($names[$name])
-                    ? self::mapping($option['values'], $byName[$names[$name]])
-                    : [];
+        $previous = array_column($product->options ?? [], 'values', 'name');
+        $names = $values = $clean = [];
+        foreach ($options as $option) {
+            $name = $option['name'];
+            $labels = $option['values'];
+            $clean[] = ['name' => $name, 'values' => $labels];
+            $old = array_key_exists('original_name', $option) ? $option['original_name'] : $name;
+            if ($old === null || ! isset($previous[$old])) {
+                continue;
             }
+            if (isset($names[$old]) || count($option['originals'] ?? $labels) !== count($labels)) {
+                throw ValidationException::withMessages(['options' => __('statamic-products::messages.invalid_options')]);
+            }
+            $names[$old] = $name;
+            foreach ($option['originals'] ?? $labels as $index => $from) {
+                if ($from !== null && in_array($from, $previous[$old], true)) {
+                    if (isset($values[$old][$from])) {
+                        throw ValidationException::withMessages(['options' => __('statamic-products::messages.invalid_options')]);
+                    }
+                    $values[$old][$from] = $labels[$index];
+                }
+            }
+        }
 
-            $product->options = $options ?: null;
+        DB::transaction(function () use ($product, $clean, $rows, $previous, $names, $values) {
+            $existing = $product->variants()->where('retired', false)->orderBy('id')->get();
+            $product->options = $clean ?: null;
             $product->save();
-            $existing = $product->variants()->get();
             $missing = [];
             foreach ($rows as $row) {
                 $missing[json_encode($row, JSON_THROW_ON_ERROR)] = $row;
             }
 
-            // New axes start at their first value. When collapsing an axis,
-            // keep its first value and run normal sale guards on the rest.
-            foreach ($existing as $variant) {
-                $target = $rows[0] ?? [];
-                foreach ($previous as $option) {
-                    $name = $option['name'];
-                    $value = $variant->options[$name];
-                    if (! isset($names[$name]) && $value === $option['values'][0]) {
+            // Batch the sale guards, including the deleting event, for this sync only.
+            SoldHandles::prime($existing->pluck('sku')->all());
+            try {
+                $collapse = count($names) < count($previous);
+                $candidates = [];
+                foreach ($existing as $variant) {
+                    $variant->setRelation('product', $product);
+                    $current = $variant->options;
+                    $target = $rows[0] ?? [];
+                    $rank = [(int) ($variant->stock === null && $variant->amount_cent === null)];
+                    foreach ($previous as $axis => $labels) {
+                        $value = $current[$axis];
+                        if (! isset($names[$axis])) {
+                            $rank[] = array_search($value, $labels, true);
+
+                            continue;
+                        }
+                        if (! isset($values[$axis][$value])) {
+                            $target = [];
+                            break;
+                        }
+                        $target[$names[$axis]] = $values[$axis][$value];
+                    }
+                    $key = json_encode($target, JSON_THROW_ON_ERROR);
+                    $sold = $variant->hasBeenSold();
+                    if (! isset($missing[$key]) || ($previous && ! $names) || ($collapse && $sold)) {
+                        if ($sold) {
+                            $variant->update(['active' => false, 'retired' => true]);
+                        } else {
+                            $variant->delete();
+                        }
+
                         continue;
                     }
-                    if (! isset($values[$name][$value])) {
-                        $target = [];
-                        break;
+                    $candidates[$key][] = [$rank, $variant];
+                }
+
+                foreach ($candidates as $key => $group) {
+                    usort($group, fn ($a, $b) => $a[0] <=> $b[0]);
+                    [, $winner] = array_shift($group);
+                    foreach ($group as [, $other]) {
+                        $other->delete();
                     }
-                    $target[$names[$name]] = $values[$name][$value];
+                    if ($winner->options !== $missing[$key]) {
+                        $product->variants()->whereKey($winner->getKey())->update(['options' => $key]);
+                    }
+                    unset($missing[$key]);
                 }
-                $key = json_encode($target, JSON_THROW_ON_ERROR);
-                if (! isset($missing[$key])) {
-                    $variant->delete();
-
-                    continue;
-                }
-
-                unset($missing[$key]);
-                if ($variant->options !== $target) {
-                    // Only relabel the existing combination, including paid
-                    // SKUs. Never bypass the guard for edits to SKU or owner.
-                    $product->variants()->whereKey($variant->getKey())->update(['options' => $key]);
-                }
+            } finally {
+                SoldHandles::forget();
             }
 
             foreach ($missing as $row) {
                 $sku = $product->handle.'-'.Str::slug(implode('-', $row));
-                if (strlen($sku) > 191 || str_ends_with($sku, '-') || ProductVariant::where('sku', $sku)->exists()) {
+                $taken = ProductVariant::where('sku', $sku)->first();
+                if ($taken?->retired) {
+                    $sku = substr($sku, 0, 182).'-'.Str::lower(Str::random(8));
+                    $taken = ProductVariant::where('sku', $sku)->first();
+                }
+                if (strlen($sku) > 191 || str_ends_with($sku, '-') || $taken) {
                     throw ValidationException::withMessages(['options' => __('statamic-products::messages.sku_taken')]);
                 }
                 $product->variants()->create(['sku' => $sku, 'options' => $row]);
             }
             $product->unsetRelation('variants');
         });
-    }
-
-    /** Match unchanged labels first, then pair remaining edits in form order. */
-    private static function mapping(array $old, array $new): array
-    {
-        $added = array_values(array_diff($new, $old));
-        $map = [];
-        foreach ($old as $label) {
-            if (in_array($label, $new, true)) {
-                $map[$label] = $label;
-            } elseif ($added !== []) {
-                $map[$label] = array_shift($added);
-            }
-        }
-
-        return $map;
     }
 }

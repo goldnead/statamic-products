@@ -96,6 +96,7 @@ class ProductShowTest extends TestCase
 
     protected function offersTable(): void
     {
+        Schema::dropIfExists('offers');
         Schema::create('offers', function (Blueprint $table) {
             $table->id();
             $table->string('handle', 191);
@@ -341,5 +342,21 @@ class ProductShowTest extends TestCase
 
         $this->expectException(ValidationException::class);
         $variant->update(['sku' => 'new']);
+    }
+
+    #[Test]
+    public function removing_many_variants_scans_bundles_once(): void
+    {
+        $this->offersTable();
+        $product = $this->product();
+        VariantOptions::sync($product, [['name' => 'Size', 'values' => ['S', 'M', 'L']]]);
+        $this->offer(['handle' => 'bundle', 'product' => 'other', 'products' => json_encode(['atemkurs-m'])]);
+        $this->purchase('offer:bundle');
+        DB::enableQueryLog();
+        VariantOptions::sync($product, []);
+        $scans = collect(DB::getQueryLog())->filter(fn ($query) => str_contains($query['query'], 'offers'));
+        $this->assertCount(1, $scans);
+        $this->assertSame('atemkurs-m', $product->variants->sole()->sku);
+        $this->assertTrue($product->variants->sole()->retired);
     }
 }

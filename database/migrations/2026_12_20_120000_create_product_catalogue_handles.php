@@ -17,13 +17,15 @@ return new class extends Migration
             });
         }
 
-        DB::transaction(function () {
-            foreach (['products' => ['handle', 'product_id'], 'product_variants' => ['sku', 'variant_id']] as $table => [$column, $owner]) {
-                DB::table('product_catalogue_handles')->insertUsing(['handle', $owner],
-                    DB::table($table)->select($column, 'id')->whereNotIn('id',
-                        DB::table('product_catalogue_handles')->select($owner)->whereNotNull($owner)));
-            }
-        });
+        foreach (['products' => ['handle', 'product_id'], 'product_variants' => ['sku', 'variant_id']] as $table => [$column, $owner]) {
+            DB::table($table)->select('id', $column)
+                ->whereNotIn('id', DB::table('product_catalogue_handles')->select($owner)->whereNotNull($owner))
+                ->chunkById(250, function ($rows) use ($column, $owner) {
+                    DB::table('product_catalogue_handles')->insert($rows->map(fn ($row) => [
+                        'handle' => $row->{$column}, $owner => $row->id,
+                    ])->all());
+                });
+        }
     }
 
     public function down(): void

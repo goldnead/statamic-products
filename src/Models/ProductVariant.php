@@ -11,6 +11,7 @@ use Illuminate\Validation\ValidationException;
  * @property array<string, string> $options
  * @property int|null $amount_cent
  * @property int|null $stock
+ * @property bool $retired
  * @property bool $active
  * @property-read Product $product
  */
@@ -22,7 +23,7 @@ class ProductVariant extends Model
 
     protected function casts(): array
     {
-        return ['options' => 'array', 'active' => 'boolean', 'amount_cent' => 'integer', 'stock' => 'integer'];
+        return ['options' => 'array', 'retired' => 'boolean', 'active' => 'boolean', 'amount_cent' => 'integer', 'stock' => 'integer'];
     }
 
     public function product(): BelongsTo
@@ -59,18 +60,21 @@ class ProductVariant extends Model
         return Product::handleWasSold($this->getOriginal('sku', $this->sku));
     }
 
+    /** @return array<string, string> */
+    public function getOptionsAttribute(string $json): array
+    {
+        $values = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+        ksort($values);
+        $axes = array_flip(array_column($this->product->options ?? [], 'name'));
+
+        return array_replace(array_intersect_key($axes, $values), $values);
+    }
+
     public function label(Product $product): string
     {
-        $values = $this->options;
-        $ordered = [];
-        foreach ($product->options ?? [] as $option) {
-            $name = $option['name'];
-            if (isset($values[$name])) {
-                $ordered[$name] = $values[$name];
-            }
-        }
+        $this->setRelation('product', $product);
 
-        return implode(', ', $ordered + $values);
+        return implode(', ', $this->options);
     }
 
     /** @return array<string, mixed> */

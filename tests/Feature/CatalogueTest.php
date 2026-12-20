@@ -7,6 +7,7 @@ use Goldnead\StatamicPayments\Support\Checkout;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
@@ -197,7 +198,9 @@ class CatalogueTest extends TestCase
         // uncaught throw here is a 500 on the checkout of a site that was
         // selling fine an hour earlier.
         $this->product();
+        Schema::disableForeignKeyConstraints();
         DB::statement('DROP TABLE products');
+        Schema::enableForeignKeyConstraints();
 
         $this->assertNull(app(Catalogue::class)->find('atemkurs'));
         $this->assertSame(app(Catalogue::class)->configured(), app(Catalogue::class)->all());

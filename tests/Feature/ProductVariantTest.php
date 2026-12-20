@@ -25,6 +25,33 @@ class ProductVariantTest extends TestCase
     private array $sizes = [['name' => 'Size', 'values' => ['XS', 'S', 'M', 'L', 'XL', 'XXL']]];
 
     #[Test]
+    public function mysql_backfills_existing_products_and_variants_and_resumes(): void
+    {
+        if (getenv('TEST_MYSQL')) {
+            $this->assertSame('mysql', DB::getDriverName());
+        }
+        $migration = require __DIR__.'/../../database/migrations/2026_12_20_120000_create_product_catalogue_handles.php';
+        $products = [];
+        foreach (['shirt', 'tee'] as $handle) {
+            $product = Product::create(['handle' => $handle] + $this->shirt);
+            VariantOptions::sync($product, $this->sizes);
+            $products[$handle] = [$product->id, $product->variants->firstWhere('sku', $handle.'-m')->id];
+        }
+        DB::table('product_variants')->insert(array_map(fn ($n) => [
+            'product_id' => $products['tee'][0], 'sku' => 'extra-'.$n,
+            'options' => json_encode(['Size' => (string) $n]),
+        ], range(1, 250)));
+        $migration->down();
+        $migration->up();
+        $migration->up();
+        $this->assertSame(264, DB::table('product_catalogue_handles')->count());
+        foreach ($products as $handle => [$id, $variant]) {
+            $this->assertDatabaseHas('product_catalogue_handles', ['handle' => $handle, 'product_id' => $id]);
+            $this->assertDatabaseHas('product_catalogue_handles', ['handle' => $handle.'-m', 'variant_id' => $variant]);
+        }
+    }
+
+    #[Test]
     public function six_sizes_create_six_skus_with_independent_prices_and_stock(): void
     {
         $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())
@@ -33,6 +60,7 @@ class ProductVariantTest extends TestCase
         $this->assertCount(6, $product->variants);
         $small = $product->variants->firstWhere('sku', 'shirt-s');
         $this->patchJson('/cp/utilities/products/'.$product->id, $this->shirt + [
+            'variant_version' => $this->get('/cp/utilities/products/'.$product->id)->inertiaProps('product.values.variant_version'),
             'variants' => [['id' => $small->id, 'sku' => 'shirt-s', 'stock' => 0, 'amount_cent' => 1299]],
         ])->assertRedirect();
 
@@ -101,9 +129,15 @@ class ProductVariantTest extends TestCase
             ->where('product.values.variants.0.sold', true)
             ->where('product.values.variants.1.sold', false));
 
-        $this->patchJson($url, $this->shirt + ['options' => []])->assertJsonValidationErrors('options');
-        $this->assertCount(6, $product->refresh()->variants);
-        $this->assertSame($this->sizes, $product->options);
+        $values = $this->get($url)->inertiaProps('product.values');
+        $values['options'] = [];
+        $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
+        $paid = $product->refresh()->variants->sole();
+        $this->assertSame('shirt-xs', $paid->sku);
+        $this->assertFalse($paid->active);
+        $this->assertTrue($paid->retired);
+        $this->assertNull(app(Catalogue::class)->find('shirt-xs'));
+        $this->assertNotNull(app(Catalogue::class)->find('shirt'));
     }
 
     #[Test]
@@ -125,7 +159,7 @@ class ProductVariantTest extends TestCase
         $variant->update(['sku' => 'custom', 'stock' => 3, 'amount_cent' => 42]);
         app(Checkout::class)->start('custom')->payment->update(['status' => Payment::STATUS_PAID]);
         $variant->update(['active' => false]);
-        VariantOptions::sync($product, [['name' => 'Größe', 'values' => ['XS', 'S', 'L', 'XL', 'XXL', 'Medium']]]);
+        VariantOptions::sync($product, [['name' => 'Größe', 'original_name' => 'Size', 'originals' => ['XS', 'S', 'L', 'XL', 'XXL', 'M'], 'values' => ['XS', 'S', 'L', 'XL', 'XXL', 'Medium']]]);
         $this->assertSame(['Größe' => 'Medium'], $variant->refresh()->options);
         $this->assertSame(['custom', 3, 42, false], [$variant->sku, $variant->stock, $variant->amount_cent, $variant->active]);
         $this->assertCount(6, $product->variants);
@@ -158,6 +192,8 @@ class ProductVariantTest extends TestCase
         $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
         $values = $this->get($url)->inertiaProps('product.values');
         $product->variants()->update(['stock' => 12]);
+        $this->patchJson($url, $values)->assertJsonValidationErrors('variants');
+        unset($values['variant_version']);
         $this->patchJson($url, $values)->assertJsonValidationErrors('variants');
         $this->assertSame(12, $product->variants()->first()->stock);
     }
@@ -245,5 +281,99 @@ class ProductVariantTest extends TestCase
         $this->assertSame(1, Product::count());
         $product->delete();
         $this->assertSame(0, DB::table('product_catalogue_handles')->count());
+    }
+
+    #[Test]
+    public function replacing_a_value_never_transfers_sales_or_inventory(): void
+    {
+        $product = Product::create($this->shirt);
+        VariantOptions::sync($product, [['name' => 'Colour', 'values' => ['Red']]]);
+        $red = $product->variants->sole();
+        $red->update(['stock' => 8, 'amount_cent' => 500]);
+        app(Checkout::class)->start('shirt-red')->payment->update(['status' => Payment::STATUS_PAID]);
+        VariantOptions::sync($product, [['name' => 'Colour', 'values' => ['Blue']]]);
+        $this->assertFalse($red->refresh()->active);
+        $this->assertSame(8, $red->stock);
+        $blue = $product->variants->firstWhere('sku', 'shirt-blue');
+        $this->assertNull($blue->amount_cent);
+        $this->assertNull($blue->stock);
+        $this->assertFalse($blue->hasBeenSold());
+        VariantOptions::sync($product, [['name' => 'Colour', 'values' => ['Blue', 'Green']]]);
+        $this->assertTrue($red->refresh()->retired);
+    }
+
+    #[Test]
+    public function collapse_prefers_stock_or_price_then_axis_order_and_retires_paid_rows(): void
+    {
+        $product = Product::create($this->shirt);
+        $axes = [...$this->sizes, ['name' => 'Colour', 'values' => ['Red', 'Blue']]];
+        VariantOptions::sync($product, $axes);
+        $product->variants()->where('sku', 'shirt-s-red')->update(['stock' => 4]);
+        $product->variants()->where('sku', 'shirt-m-red')->update(['amount_cent' => 0]);
+        app(Checkout::class)->start('shirt-l-blue')->payment->update(['status' => Payment::STATUS_PAID]);
+        $axes[1]['values'] = ['Blue', 'Red'];
+        VariantOptions::sync($product, $axes);
+        VariantOptions::sync($product, $this->sizes);
+        $live = $product->variants->where('retired', false)->pluck('sku')->all();
+        $this->assertCount(6, $live);
+        foreach (['shirt-s-red', 'shirt-m-red', 'shirt-l-red', 'shirt-xl-blue'] as $sku) {
+            $this->assertContains($sku, $live);
+        }
+        $this->assertFalse($product->variants->firstWhere('sku', 'shirt-l-blue')->active);
+    }
+
+    #[Test]
+    public function simple_lookup_uses_one_query_after_schema_check(): void
+    {
+        Product::create($this->shirt);
+        $catalogue = app(Catalogue::class);
+        $catalogue->find('shirt');
+        DB::enableQueryLog();
+        $this->assertSame('Shirt', $catalogue->find('shirt')['name']);
+        $this->assertCount(1, DB::getQueryLog());
+    }
+
+    #[Test]
+    public function cp_distinguishes_renaming_from_replacing_a_value(): void
+    {
+        $product = Product::create($this->shirt);
+        VariantOptions::sync($product, $this->sizes);
+        $small = $product->variants->firstWhere('sku', 'shirt-s');
+        $small->update(['stock' => 8]);
+        $url = '/cp/utilities/products/'.$product->id;
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save());
+        $values = $this->get($url)->inertiaProps('product.values');
+        $values['options'][0]['values'][1] = 'Small';
+        $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(['Size' => 'Small'], $small->refresh()->options);
+        $this->assertSame(8, $small->stock);
+        $values = $this->get($url)->inertiaProps('product.values');
+        $values['options'][0]['originals'][1] = null;
+        $values['options'][0]['values'][1] = 'Mini';
+        $this->patchJson($url, $values)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertModelMissing($small);
+        $this->assertNull($product->variants()->where('sku', 'shirt-mini')->sole()->stock);
+    }
+
+    #[Test]
+    public function cp_retries_a_transient_write_conflict(): void
+    {
+        $product = Product::create($this->shirt);
+        $attempts = 0;
+        DB::connection()->beforeExecuting(function ($sql) use (&$attempts) {
+            if (str_starts_with($sql, 'update ') && str_contains($sql, 'products')) {
+                if (++$attempts === 1) {
+                    throw new \PDOException('database is locked');
+                }
+                if ($attempts === 2) {
+                    throw new \PDOException('Deadlock found when trying to get lock');
+                }
+            }
+        });
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())
+            ->patchJson('/cp/utilities/products/'.$product->id, ['name' => 'Updated'] + $this->shirt)
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(3, $attempts);
+        $this->assertSame('Updated', $product->refresh()->name);
     }
 }

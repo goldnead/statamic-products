@@ -232,8 +232,10 @@ class ProductsController extends CpController
                 'name' => $product->name,
                 'values' => $row['edit_values'] + [
                     'variant_version' => $this->variantVersion($product),
-                    'options' => $product->options ?? [],
-                    'variants' => $product->variants->map(fn (ProductVariant $variant) => [
+                    'options' => array_map(fn ($axis) => $axis + [
+                        'original_name' => $axis['name'], 'originals' => $axis['values'],
+                    ], $product->options ?? []),
+                    'variants' => $product->variants->where('retired', false)->values()->map(fn (ProductVariant $variant) => [
                         ...$variant->only(['id', 'sku', 'amount_cent', 'stock', 'active']),
                         'label' => $variant->label($product),
                         'sold' => $variant->hasBeenSold(),
@@ -283,15 +285,26 @@ class ProductsController extends CpController
     private function variantVersion(Product $product): string
     {
         return hash('sha256', json_encode([
-            $product->getAttributes(),
-            $product->variants->sortBy('id')->values()->map->getAttributes(),
+            ['options' => array_column($product->options ?? [], 'values', 'name')] + $product->getAttributes(),
+            $product->variants->sortBy('id')->values()->map(function (ProductVariant $variant) use ($product) {
+                $variant->setRelation('product', $product);
+
+                return ['options' => $variant->options] + $variant->getAttributes();
+            }),
         ], JSON_THROW_ON_ERROR));
     }
 
     private function saveProduct(Request $request, Product $product): Product
     {
         SoldHandles::forget();
-        $data = $this->validated($request, $product->exists ? $product : null);
+        if ($product->exists) {
+            SoldHandles::prime([$product->handle, ...$product->variants->pluck('sku')->all()]);
+        }
+        try {
+            $data = $this->validated($request, $product->exists ? $product : null);
+        } finally {
+            SoldHandles::forget();
+        }
         $input = $request->validate([
             'options' => ['array', 'list', 'max:10'],
             'variant_version' => ['string'],
@@ -303,18 +316,23 @@ class ProductsController extends CpController
             'variants.*.active' => ['boolean'],
         ], ['variants.*.sku.regex' => __('statamic-products::messages.sku_letter')]);
 
-        return DB::transaction(function () use ($product, $data, $input) {
-            if ($product->exists && isset($input['variant_version'])) {
-                $product = Product::query()->forBrand()->lockForUpdate()->findOrFail($product->getKey());
+        $id = $product->getKey();
+
+        return DB::transaction(function () use ($id, $data, $input) {
+            $product = new Product;
+            if ($id !== null) {
+                $product = Product::query()->forBrand()->lockForUpdate()->findOrFail($id);
                 $product->setRelation('variants', $product->variants()->lockForUpdate()->get());
-                if ($this->variantVersion($product) !== $input['variant_version']) {
+                if (($product->variants->isNotEmpty() || isset($input['variant_version']))
+                    && $this->variantVersion($product) !== ($input['variant_version'] ?? null)) {
                     throw ValidationException::withMessages(['variants' => __('statamic-products::messages.stale_form')]);
                 }
             }
 
             $product->fill($data)->save();
             foreach ($input['variants'] ?? [] as $i => $attributes) {
-                $variant = $product->variants()->findOrFail($attributes['id']);
+                $variant = $product->variants->where('retired', false)->find($attributes['id']);
+                abort_unless($variant instanceof ProductVariant, 404);
                 unset($attributes['id']);
                 if ($variant->sku !== $attributes['sku'] && ProductVariant::where('sku', $attributes['sku'])->exists()) {
                     throw ValidationException::withMessages(["variants.$i.sku" => __('statamic-products::messages.sku_taken')]);
@@ -327,7 +345,7 @@ class ProductsController extends CpController
             }
 
             return $product;
-        });
+        }, 3);
     }
 
     public function destroy(Request $request, int $product)
@@ -690,6 +708,8 @@ class ProductsController extends CpController
             'gpsr_safety_instructions' => __('statamic-products::messages.gpsr_safety_instructions'),
             'option_name' => __('statamic-products::messages.option_name'),
             'option_values' => __('statamic-products::messages.option_values'),
+            'add_value' => __('statamic-products::messages.add_value'),
+            'remove_value' => __('statamic-products::messages.remove_value'),
             'add_option' => __('statamic-products::messages.add_option'),
             'remove_option' => __('statamic-products::messages.remove_option'),
             'option_help' => __('statamic-products::messages.option_help'),
