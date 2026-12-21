@@ -431,6 +431,12 @@ class ProductsController extends CpController
             $request->mergeIfMissing(['gpsr_outside_eu' => $product->gpsr_outside_eu ?? false]);
         }
 
+        // A PATCH may leave the existing payment plan untouched.
+        $excludePricing = Rule::excludeIf(
+            $request->input('type') !== Product::TYPE_PHYSICAL
+            && filled($request->input('interval', $product?->interval))
+        );
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:191'],
             // Required with no fallback, like `digital` below: a kind decides
@@ -495,8 +501,8 @@ class ProductsController extends CpController
             // and a wrong default here surfaces as a tax line nobody checked.
             // `false` counts as present for `required`, so both answers pass
             // and only silence fails.
-            'tax_class' => ['exclude_unless:type,physical', 'nullable', 'string', 'max:191'],
-            'price_bound' => ['exclude_unless:type,physical', 'boolean'],
+            'tax_class' => [$excludePricing, 'nullable', 'string', 'max:191'],
+            'price_bound' => [$excludePricing, 'boolean'],
             'gpsr_manufacturer' => ['exclude_unless:type,physical', 'required', 'string', 'max:255'],
             'gpsr_address' => ['exclude_unless:type,physical', 'required', 'string', 'max:2000'],
             'gpsr_email' => ['exclude_unless:type,physical', 'required', 'email', 'max:255'],

@@ -17,6 +17,21 @@ class PhysicalProductTest extends TestCase
     ];
 
     #[Test]
+    public function physical_goods_keep_tax_class_and_fixed_price_even_with_a_plan(): void
+    {
+        $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())
+            ->postJson('/cp/utilities/products', $this->goods + [
+                'interval' => '1 month', 'tax_class' => 'reduced', 'price_bound' => true,
+            ])
+            ->assertRedirect();
+
+        $entry = app(Catalogue::class)->find('notes');
+        $this->assertSame('1 month', $entry['interval']);
+        $this->assertSame('reduced', $entry['tax_class']);
+        $this->assertTrue($entry['price_bound']);
+    }
+
+    #[Test]
     public function physical_goods_need_no_pointer_and_cannot_be_digital(): void
     {
         $this->actingAs(tap(User::make()->email('cp@example.org')->makeSuper())->save())

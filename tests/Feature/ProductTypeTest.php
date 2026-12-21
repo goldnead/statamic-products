@@ -60,6 +60,64 @@ class ProductTypeTest extends TestCase
         return Product::create($this->valid($overrides));
     }
 
+    #[Test]
+    public function cp_saves_tax_class_and_fixed_price_for_downloads_in_the_catalogue(): void
+    {
+        $this->actingAs($this->user())
+            ->postJson('/cp/utilities/products', $this->valid(['tax_class' => 'reduced', 'price_bound' => true]))
+            ->assertRedirect();
+
+        $product = Product::sole();
+        $this->assertSame('reduced', $product->tax_class);
+        $this->assertTrue($product->price_bound);
+
+        $entry = app(Catalogue::class)->find($product->handle);
+        $this->assertSame('reduced', $entry['tax_class']);
+        $this->assertTrue($entry['price_bound']);
+        $this->assertArrayNotHasKey('gpsr', $entry);
+        $this->assertArrayNotHasKey('available', $entry);
+    }
+
+    #[Test]
+    public function one_time_access_can_have_a_tax_class_and_fixed_price(): void
+    {
+        $this->actingAs($this->user())
+            ->postJson('/cp/utilities/products', $this->valid([
+                'type' => Product::TYPE_ACCESS, 'ref' => 'kurs', 'tax_class' => 'reduced', 'price_bound' => true,
+            ]))
+            ->assertRedirect();
+
+        $entry = Product::sole()->toCatalogueEntry();
+        $this->assertSame('reduced', $entry['tax_class']);
+        $this->assertTrue($entry['price_bound']);
+    }
+
+    #[Test]
+    public function download_plans_ignore_tax_and_fixed_price_until_the_interval_is_cleared(): void
+    {
+        $product = $this->produkt(['interval' => '1 month']);
+        $fields = ['tax_class' => 'reduced', 'price_bound' => true];
+        $url = '/cp/utilities/products/'.$product->id;
+
+        $this->actingAs($this->user())->patchJson($url, $this->valid($fields))->assertRedirect();
+        $this->assertNull($product->refresh()->tax_class);
+        $this->assertFalse($product->price_bound);
+
+        $product->update($fields);
+        foreach ([null, 3] as $times) {
+            $product->times = $times;
+            $entry = $product->toCatalogueEntry();
+            $this->assertArrayNotHasKey('tax_class', $entry);
+            $this->assertArrayNotHasKey('price_bound', $entry);
+        }
+
+        $this->patchJson($url, $this->valid(['interval' => '', 'tax_class' => 'standard', 'price_bound' => false]))
+            ->assertRedirect();
+        $entry = $product->refresh()->toCatalogueEntry();
+        $this->assertSame('standard', $entry['tax_class']);
+        $this->assertArrayNotHasKey('price_bound', $entry);
+    }
+
     /**
      * A real event, through `statamic-events`' own migration and model.
      *
