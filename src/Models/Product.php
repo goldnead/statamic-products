@@ -295,15 +295,18 @@ class Product extends Model
             }
         }
 
-        if ($this->type === self::TYPE_PHYSICAL) {
-            $entry['type'] = self::TYPE_PHYSICAL;
-            $entry['available'] = ! config('statamic-products.manage_stock', true) || $this->stock === null || $this->stock > $this->stock_held;
+        if ($interval === '' || $this->type === self::TYPE_PHYSICAL) {
             if (filled($this->tax_class)) {
                 $entry['tax_class'] = $this->tax_class;
             }
             if ($this->price_bound) {
                 $entry['price_bound'] = true;
             }
+        }
+
+        if ($this->type === self::TYPE_PHYSICAL) {
+            $entry['type'] = self::TYPE_PHYSICAL;
+            $entry['available'] = ! config('statamic-products.manage_stock', true) || $this->stock === null || $this->stock > $this->stock_held;
             foreach (['manufacturer', 'address', 'email', 'eu_responsible', 'safety_instructions'] as $key) {
                 $value = $this->getAttribute('gpsr_'.$key);
                 if (filled($value)) {

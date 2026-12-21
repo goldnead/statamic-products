@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The Control Panel and catalogue now support tax classes and fixed book prices for all one-time purchases, including sheet music downloads.
+
 ## 1.20.1 — 2026-12-20
 
 ### Fixed

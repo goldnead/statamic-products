@@ -168,15 +168,18 @@ function numberOrNull(key, value, target = props.form) {
                                     </p>
                                 </div>
 
-                                <template v-if="form.type === 'physical'">
-                                    <Field v-if="!form.options.length" :label="t.stock" :error="errors.stock">
-                                        <Input :model-value="form.stock" type="number" min="0" @update:model-value="numberOrNull('stock', $event)" />
-                                    </Field>
+                                <template v-if="form.type === 'physical' || (form.type && !form.interval?.trim())">
                                     <Field :label="t.tax_class" :error="errors.tax_class">
                                         <Input v-model="form.tax_class" />
                                     </Field>
                                     <Field :label="t.price_bound" :error="errors.price_bound">
                                         <Switch v-model="form.price_bound" />
+                                    </Field>
+                                </template>
+
+                                <template v-if="form.type === 'physical'">
+                                    <Field v-if="!form.options.length" :label="t.stock" :error="errors.stock">
+                                        <Input :model-value="form.stock" type="number" min="0" @update:model-value="numberOrNull('stock', $event)" />
                                     </Field>
                                     <Field :label="t.gpsr_manufacturer" :error="errors.gpsr_manufacturer" required>
                                         <Input v-model="form.gpsr_manufacturer" />
