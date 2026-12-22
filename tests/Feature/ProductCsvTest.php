@@ -64,6 +64,17 @@ class ProductCsvTest extends TestCase
         $this->assertSame(2, DB::table('product_stock_movements')->count());
     }
 
+    public function test_single_brand_install_includes_products_stamped_with_a_brand(): void
+    {
+        $this->download('book', 1);
+        $csv = $this->export();
+        $this->assertStringContainsString('Secret', $csv);
+        $report = $this->runCsv(str_replace('Secret', 'Changed', $csv));
+        $this->assertEmpty($report['errors'], json_encode($report));
+        $this->assertSame('Changed', Product::sole()->name);
+        $this->assertSame(1, Product::sole()->brand_id);
+    }
+
     public function test_windows_tab_comma_and_decimal_prices(): void
     {
         $this->download();

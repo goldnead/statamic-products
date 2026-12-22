@@ -2,6 +2,7 @@
 
 namespace Goldnead\StatamicProducts\Support\Csv;
 
+use Goldnead\StatamicPayments\Support\Brands;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Models\ProductVariant;
 use Goldnead\StatamicProducts\Support\Inventory;
@@ -152,7 +153,8 @@ final class ProductImport
         $first = $line;
         $handle = $rows[$first]['handle'];
         $product = Product::where('handle', $handle)->when($apply, fn ($q) => $q->lockForUpdate())->first() ?? new Product(['brand_id' => $brand]);
-        if ($product->brand_id !== $brand || (! $product->exists && ProductVariant::where('sku', $handle)->exists())) {
+        // A single-brand install does not filter by brand, whatever its rows are stamped with.
+        if ((Brands::mode() !== Brands::SINGLE && $product->brand_id !== $brand) || (! $product->exists && ProductVariant::where('sku', $handle)->exists())) {
             $this->fail('taken');
         }
         $simple = ! isset($rows[$first]['sku']);

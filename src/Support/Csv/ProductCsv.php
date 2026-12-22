@@ -2,6 +2,7 @@
 
 namespace Goldnead\StatamicProducts\Support\Csv;
 
+use Goldnead\StatamicPayments\Support\Brands;
 use Goldnead\StatamicProducts\Models\Product;
 use Goldnead\StatamicProducts\Models\ProductVariant;
 use Illuminate\Validation\ValidationException;
@@ -28,7 +29,7 @@ final class ProductCsv
         $stream = fopen('php://temp', 'w+');
         fwrite($stream, self::BOM);
         fputcsv($stream, self::HEADER, ';', '"', '', "\r\n");
-        foreach (Product::where('brand_id', $brand)->with(['variants' => fn ($q) => $q->where('retired', false)->orderBy('id')])->lazyById(100) as $product) {
+        foreach (Brands::only(Product::query(), $brand)->with(['variants' => fn ($q) => $q->where('retired', false)->orderBy('id')])->lazyById(100) as $product) {
             if (self::restricted($product)) {
                 $warn($product->handle);
             }
