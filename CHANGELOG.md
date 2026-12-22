@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.21.1 — 2026-12-22
+
+### Fixed
+
+- CSV export and import on single-brand installs now include products that carry a brand id.
+  Before, the export was empty and the import refused them.
+
+## 1.21.0 — 2026-12-22
+
 ### Added
 
 - Export and import products and variants as Excel-compatible CSV in the Products utility or via
