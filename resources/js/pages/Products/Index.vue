@@ -1,4 +1,5 @@
 <script setup>
+import CsvActions from './CsvActions.vue';
 import { computed, ref } from 'vue';
 import { Head, router } from '@statamic/cms/inertia';
 import {
@@ -20,6 +21,7 @@ import {
  * nothing here decides what anything is worth.
  */
 const props = defineProps({
+    csv: { type: Object, required: true },
     listingUrl: { type: String, required: true },
     createUrl: { type: String, required: true },
     filters: { type: Array, default: () => [] },
@@ -72,6 +74,7 @@ function confirmRemove() {
         <Head :title="[t.title]" />
 
         <Header :title="t.title" icon="shopping-cart">
+            <CsvActions :csv="csv" @applied="listing?.refresh()" />
             <Button variant="primary" :text="t.new" :href="createUrl" />
         </Header>
 

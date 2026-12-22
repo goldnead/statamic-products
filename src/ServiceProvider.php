@@ -12,6 +12,7 @@ use Goldnead\StatamicPayments\Cp\SuiteNav;
 use Goldnead\StatamicPayments\Support\Brands;
 use Goldnead\StatamicPayments\Support\Catalogue;
 use Goldnead\StatamicProducts\Http\Controllers\Cp\AccessesController;
+use Goldnead\StatamicProducts\Http\Controllers\Cp\CsvController;
 use Goldnead\StatamicProducts\Http\Controllers\Cp\ProductsController;
 use Goldnead\StatamicProducts\Integrations\Map\ProductMapObjects;
 use Goldnead\StatamicProducts\Models\Product;
@@ -317,6 +318,9 @@ class ServiceProvider extends AddonServiceProvider
                 ->docsUrl('https://github.com/goldnead/statamic-products#readme')
                 ->routes(function ($router) {
                     $router->post('/', [ProductsController::class, 'store'])->name('store');
+                    $router->get('csv', [CsvController::class, 'export'])->name('export');
+                    $router->post('csv/preview', [CsvController::class, 'preview'])->name('preview');
+                    $router->post('csv/apply', [CsvController::class, 'apply'])->name('apply');
                     // `new` before `{product}`, and `{product}` only takes digits,
                     // so neither can swallow the other.
                     //
