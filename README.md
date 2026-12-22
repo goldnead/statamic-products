@@ -28,6 +28,64 @@ follow-up. The offers section is there only with `statamic-offers` installed; th
 section only once the payments tables exist. A missing sibling means no section, not an
 empty one.
 
+## CSV
+
+In **Utilities → Products**, use **Export CSV** to download the current brand's catalogue.
+Numeric handles and SKUs (including scientific notation) are prefixed with an apostrophe
+for Excel. Import removes this prefix. Save the edited file as CSV,
+choose **Import CSV**, review the old and new values, then **Apply**. Counts include both
+products and variants. A preview belongs to the current user and brand for 30 minutes.
+Apply reads the cached file once, checks its hash and validates it again under database locks.
+Any error cancels the entire import. Allow cache space for the base64-encoded file and the stock snapshot (up to 4 MB per preview).
+
+The same workflow is available from the application directory.
+
+```bash
+php8.3 artisan products:export products.csv
+php8.3 artisan products:import products.csv --dry-run
+php8.3 artisan products:import products.csv
+```
+
+In multi-brand mode add `--brand=handle` or `--brand=123` to each command.
+Single-brand mode uses brand ID 0. Imports accept up to 5,000 data records and 2 MB.
+Exports use UTF-8 with BOM, semicolons and decimal commas. Imports also accept Windows-1252,
+tabs, comma delimiters and decimal points. An optional first line starting with `sep=`
+sets the delimiter to a semicolon, comma or tab. Quote decimal commas in comma-delimited files.
+Use 0 or 1 for booleans. Prices have at most two decimal places and no grouping separators.
+
+```csv
+handle;name;type;price;currency;digital;tax_class;price_bound;active;option1_name;option1_value;option2_name;option2_value;option3_name;option3_value;sku;variant_price;variant_active;stock;stock_exported;stock_threshold;gpsr_manufacturer;gpsr_address;gpsr_email;gpsr_outside_eu;gpsr_eu_responsible;gpsr_safety_instructions
+```
+
+- Use one row per current variant, or one row without a SKU for a simple product.
+  Repeat matching product fields on variant rows. Retired variants remain archived.
+  Products match by `handle`, variants by `sku`. New identifiers create records.
+  Omitted records, columns and empty cells keep existing values. Nothing is deleted.
+- To clear a nullable field enter `NULL`. For example, `stock=NULL` means unlimited stock
+  and `variant_price=NULL` restores the product price. Use `'NULL` for the text NULL.
+  Formula prefixes are escaped with an apostrophe on export and restored on import.
+- Enter all combinations for new axes. For existing variants keep axis names and order.
+  Adding values requires the complete resulting grid including any existing rows.
+  Sold or reserved variants retain their combination. Only variants have a stock threshold.
+- Keep `stock_exported` untouched. If stock still equals this snapshot, a later sale is preserved.
+  Unlimited stock is exported as `NULL` in this column. Changing stock against an outdated
+  snapshot fails. The control panel also checks stock against the preview, even without
+  this column. Stock can never fall below held units.
+- A complete, unchanged export can be imported again. The export warns about subscriptions,
+  instalments and types requiring a reference. For these products only `name`, `price` and
+  `active` may change, subject to the product form rules. Products with more than three
+  axes show only the first three and must stay unchanged. New physical products require
+  GPSR details just like the product form.
+- Handles and SKUs in `statamic-payments.products` take precedence at checkout.
+  Matching records can stay in the file unchanged. Creating or editing them fails.
+
+A partial price update can be as small as this.
+
+```csv
+handle;price
+shirt;19,90
+```
+
 ## Usage
 
 Create products under **Utilities → Products**. From there they behave like any other entry in the

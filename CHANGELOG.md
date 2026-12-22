@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Export and import products and variants as Excel-compatible CSV in the Products utility or via
+  `products:export` and `products:import`. Includes brand scoping, a dry run, row-by-row changes,
+  atomic writes and stock checks against the export snapshot.
+
 ### Fixed
 
 - The Control Panel and catalogue now support tax classes and fixed book prices for all one-time purchases, including sheet music downloads.

@@ -14,31 +14,7 @@ class VariantOptions
     /** @param list<array{name:string, values:list<string>, original_name?:?string, originals?:list<?string>}> $options */
     public static function sync(Product $product, array $options): void
     {
-        Validator::make(['options' => $options], [
-            'options' => ['list', 'max:10'],
-            'options.*' => ['array:name,values,original_name,originals'],
-            'options.*.original_name' => ['nullable', 'string'],
-            'options.*.originals' => ['list', 'max:500'],
-            'options.*.originals.*' => ['nullable', 'string'],
-            'options.*.name' => ['required', 'string', 'distinct:ignore_case', 'max:100'],
-            'options.*.values' => ['required', 'array', 'list', 'max:500'],
-            'options.*.values.*' => ['required', 'string', 'max:100'],
-        ])->validate();
-
-        $rows = $options === [] ? [] : [[]];
-        foreach ($options as $option) {
-            $values = $option['values'];
-            if (count($values) !== count(array_unique($values)) || count($values) * count($rows) > 500) {
-                throw ValidationException::withMessages(['options' => __('statamic-products::messages.invalid_options')]);
-            }
-            $next = [];
-            foreach ($rows as $row) {
-                foreach ($values as $value) {
-                    $next[] = $row + [$option['name'] => $value];
-                }
-            }
-            $rows = $next;
-        }
+        $rows = self::combinations($options);
 
         $previous = array_column($product->options ?? [], 'values', 'name');
         $names = $values = $clean = [];
@@ -139,5 +115,36 @@ class VariantOptions
             }
             $product->unsetRelation('variants');
         });
+    }
+
+    public static function combinations(array $options): array
+    {
+        Validator::make(['options' => $options], [
+            'options' => ['list', 'max:10'],
+            'options.*' => ['array:name,values,original_name,originals'],
+            'options.*.original_name' => ['nullable', 'string'],
+            'options.*.originals' => ['list', 'max:500'],
+            'options.*.originals.*' => ['nullable', 'string'],
+            'options.*.name' => ['required', 'string', 'distinct:ignore_case', 'max:100'],
+            'options.*.values' => ['required', 'array', 'list', 'max:500'],
+            'options.*.values.*' => ['required', 'string', 'max:100'],
+        ])->validate();
+
+        $rows = $options === [] ? [] : [[]];
+        foreach ($options as $option) {
+            $values = $option['values'];
+            if (count($values) !== count(array_unique($values)) || count($values) * count($rows) > 500) {
+                throw ValidationException::withMessages(['options' => __('statamic-products::messages.invalid_options')]);
+            }
+            $next = [];
+            foreach ($rows as $row) {
+                foreach ($values as $value) {
+                    $next[] = $row + [$option['name'] => $value];
+                }
+            }
+            $rows = $next;
+        }
+
+        return $rows;
     }
 }
