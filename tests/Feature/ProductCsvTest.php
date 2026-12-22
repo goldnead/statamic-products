@@ -417,6 +417,11 @@ class ProductCsvTest extends TestCase
         foreach (["handle;name\nmany;Other", "handle;sku;stock\nmany;four;2", "handle;tax_class\nsub;other", "handle;stock\naccess;3", "handle;name\nsub;NULL"] as $bad) {
             $this->assertArrayHasKey(2, $this->runCsv($bad)['errors']);
         }
+
+        // A sale after the export must not block an otherwise untouched row.
+        $many->variants()->update(['stock' => 4]);
+        $this->assertEmpty($this->runCsv("handle;sku;stock;stock_exported\nmany;four;5;5")['errors']);
+        $this->assertSame(4, $many->variants()->value('stock'));
     }
 
     public function test_empty_variant_label_has_no_suffix(): void

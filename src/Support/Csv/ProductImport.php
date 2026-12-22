@@ -195,7 +195,9 @@ final class ProductImport
 
                 continue;
             }
-            $diff = ProductCsv::differences($product, $variant, $row);
+            // An untouched stock cell stays untouched, even if the item sold since the export.
+            $keepsStock = isset($row['stock_exported']) && ($row['stock'] ?? null) === $row['stock_exported'];
+            $diff = ProductCsv::differences($product, $variant, $keepsStock ? Arr::except($row, ['stock', 'stock_exported']) : $row);
             if ($restricted && Arr::except($diff, $allowed)) {
                 $this->fail('restricted');
             }
