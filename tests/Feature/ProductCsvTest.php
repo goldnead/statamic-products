@@ -132,7 +132,8 @@ class ProductCsvTest extends TestCase
             $warnings[] = $handle;
         });
         $this->assertSame(['sub', 'ref', 'many'], $warnings);
-        $this->assertCount(3, $this->runCsv($csv)['errors']);
+        $this->assertEmpty($this->runCsv($csv)['errors']);
+        $this->assertCount(3, $this->runCsv("handle;digital\nsub;0\nref;0\nmany;0")['errors']);
     }
 
     public function test_limits_and_malformed_input_fail_closed(): void
@@ -286,5 +287,141 @@ class ProductCsvTest extends TestCase
         cache()->put('products:csv:0:'.auth()->id().':'.$token, str_replace('Shirt', 'Other', self::GOODS));
         $this->postJson(self::URL.'/apply', compact('token'))->assertStatus(422);
         $this->assertSame(0, Product::count());
+    }
+
+    private function previewToken(string $csv): string
+    {
+        return $this->postJson(self::URL.'/preview', ['file' => UploadedFile::fake()->createWithContent('products.csv', $csv)])->assertJsonPath('errors', [])->json('token');
+    }
+
+    public function test_preview_remembers_stock_without_export_column(): void
+    {
+        $this->loginAs('admin');
+        $this->goods();
+        $token = $this->previewToken("handle;sku;stock\nshirt;shirt-s;9\nshirt;shirt-m;8");
+        ProductVariant::query()->decrement('stock');
+        $this->postJson(self::URL.'/apply', compact('token'))->assertJsonPath('errors.2.0', __('statamic-products::csv.stale'))->assertJsonPath('errors.3.0', __('statamic-products::csv.stale'));
+        $this->assertSame(4, ProductVariant::whereSku('shirt-s')->value('stock'));
+    }
+
+    public function test_simple_stock_snapshot_includes_unlimited(): void
+    {
+        $this->loginAs('admin');
+        $this->runCsv("handle;name;type;price;gpsr_manufacturer;gpsr_email;gpsr_address\nnotes;Noten;physical;4.50;Studio;mail@example.org;Weg");
+        $token = $this->previewToken("handle;stock\nnotes;8");
+        $csv = $this->export();
+        Product::sole()->update(['stock' => 5]);
+        $this->postJson(self::URL.'/apply', compact('token'))->assertJsonPath('errors.2.0', __('statamic-products::csv.stale'));
+        $this->assertSame([__('statamic-products::csv.stale')], $this->runCsv(str_replace(';;NULL;', ';8;NULL;', $csv))['errors'][2]);
+        $this->assertSame(5, Product::sole()->stock);
+    }
+
+    public function test_unlimited_snapshot_is_explicit(): void
+    {
+        $this->download();
+        $this->assertStringContainsString(';NULL;', $this->export());
+    }
+
+    public function test_configured_keys_only_block_writes(): void
+    {
+        $this->goods();
+        $this->download();
+        config(['statamic-payments.products' => array_fill_keys(['book', 'shirt-s', 'new', 'new-s'], [])]);
+        $this->assertEmpty($this->runCsv($this->export())['errors']);
+        foreach (["handle;name\nbook;Other", "handle;sku;stock\nshirt;shirt-s;9", "handle;name;type;price;digital\nnew;New;download;2;1", "handle;sku;option1_value\nshirt;new-s;L"] as $csv) {
+            $this->assertArrayHasKey(2, app(ProductImport::class)->run($csv, 0)['errors']);
+        }
+    }
+
+    public function test_excel_numeric_identifiers_round_trip(): void
+    {
+        $this->goods()->update(['handle' => '00123']);
+        ProductVariant::whereSku('shirt-s')->update(['sku' => '1e5']);
+        $csv = $this->export();
+        $this->assertStringContainsString("'00123;", $csv);
+        $this->assertStringContainsString(";'1e5;", $csv);
+        $this->assertSame(3, $this->runCsv($csv)['counts']['unchanged']);
+    }
+
+    public function test_preview_skips_retired_models(): void
+    {
+        $product = $this->goods();
+        $product->variants()->create(['sku' => 'old', 'options' => [], 'retired' => true]);
+        ProductVariant::retrieved(fn ($v) => $this->assertFalse($v->retired));
+        $this->assertEmpty(app(ProductImport::class)->run(self::GOODS, 0)['errors']);
+    }
+
+    public function test_5000_rows_with_limited_memory(): void
+    {
+        for ($i = 0; $i < 5000; $i += 100) {
+            Product::insert(array_map(fn ($n) => ['handle' => 'p'.$n, 'name' => 'Book', 'type' => 'download', 'digital' => true, 'amount_cent' => 100], range($i, $i + 99)));
+        }
+        $csv = $this->export();
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $start = memory_get_usage();
+        $this->assertSame(5000, $this->runCsv($csv)['counts']['unchanged']);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $start);
+    }
+
+    public function test_windows_preview_cache_is_utf8(): void
+    {
+        $this->loginAs('admin');
+        $token = $this->previewToken(mb_convert_encoding(self::GOODS, 'Windows-1252', 'UTF-8'));
+        $this->assertTrue(mb_check_encoding(cache()->get('products:csv:0:'.auth()->id().':'.$token), 'UTF-8'));
+        $this->postJson(self::URL.'/apply', compact('token'))->assertJsonPath('errors', []);
+        $this->assertSame('Größe', Product::sole()->options[0]['name']);
+    }
+
+    public function test_preview_shows_responsible_removal(): void
+    {
+        $this->goods()->update(['gpsr_outside_eu' => true, 'gpsr_eu_responsible' => 'Shop']);
+        $report = app(ProductImport::class)->run("handle;gpsr_outside_eu;gpsr_eu_responsible\nshirt;0;Shop", 0);
+        $this->assertSame(['Shop', null], $report['changes'][0]['fields']['gpsr_eu_responsible']);
+    }
+
+    public function test_conflict_keeps_other_row_errors(): void
+    {
+        $this->goods();
+        $errors = $this->runCsv("handle;name;sku;stock\nshirt;A;shirt-s;5\nshirt;B;shirt-m;8\nshirt;A;shirt-l;bad")['errors'];
+        $this->assertArrayHasKey(3, $errors);
+        $this->assertArrayHasKey(4, $errors);
+    }
+
+    public function test_excel_separator_directives(): void
+    {
+        $this->download();
+        foreach ([';', ',', "\t"] as $sep) {
+            $this->assertEmpty($this->runCsv("sep=$sep\r\nhandle{$sep}name\r\nbook{$sep}Test")['errors']);
+        }
+    }
+
+    public function test_all_types_round_trip_and_restricted_edits(): void
+    {
+        $this->goods();
+        $this->download();
+        $this->download('sub')->update(['interval' => '1 month']);
+        foreach (Product::typesNeedingRef() as $type) {
+            $this->download($type)->update(['type' => $type, 'ref' => 'private']);
+        }
+        $many = $this->download('many');
+        $many->update(['options' => array_map(fn ($name) => compact('name') + ['values' => ['x']], ['a', 'b', 'c', 'd'])]);
+        $many->variants()->create(['sku' => 'four', 'options' => array_fill_keys(['a', 'b', 'c', 'd'], 'x')]);
+        $csv = $this->export();
+        $report = $this->runCsv($csv);
+        $this->assertEmpty($report['errors']);
+        $this->assertEmpty($report['changes']);
+        $this->assertSame(2, $this->runCsv("handle;name;price;active\nsub;Sub;3;0\naccess;Access;4;0")['counts']['changed']);
+        $this->assertSame(400, Product::whereHandle('access')->value('amount_cent'));
+        $this->assertSame('private', Product::whereHandle('access')->value('ref'));
+        foreach (["handle;name\nmany;Other", "handle;sku;stock\nmany;four;2", "handle;tax_class\nsub;other", "handle;stock\naccess;3", "handle;name\nsub;NULL"] as $bad) {
+            $this->assertArrayHasKey(2, $this->runCsv($bad)['errors']);
+        }
+    }
+
+    public function test_empty_variant_label_has_no_suffix(): void
+    {
+        $variant = $this->download()->variants()->create(['sku' => 'audio', 'options' => []]);
+        $this->assertSame('Secret', $variant->toCatalogueEntry()['name']);
     }
 }

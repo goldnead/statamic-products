@@ -47,10 +47,12 @@ class CsvController extends CpController
         $brand = $this->brand();
         $request->validate(['file' => ['required', 'file', 'max:2048']]);
         $csv = $request->file('file')->get();
-        $report = $import->run($csv, $brand);
+        $stocks = [];
+        $report = $import->run($csv, $brand, stocks: $stocks);
         if (! $report['errors']) {
-            $token = bin2hex(random_bytes(16)).hash('sha256', $csv);
-            abort_unless(Cache::put($this->key($brand, $token), $csv, now()->addMinutes(30)), 503);
+            $payload = json_encode([base64_encode($csv), $stocks], JSON_THROW_ON_ERROR);
+            $token = bin2hex(random_bytes(16)).hash('sha256', $payload);
+            abort_unless(Cache::put($this->key($brand, $token), $payload, now()->addMinutes(30)), 503);
             $report['token'] = $token;
         }
 
@@ -61,12 +63,13 @@ class CsvController extends CpController
     {
         $brand = $this->brand();
         $token = $request->validate(['token' => ['required', 'string', 'size:96', 'alpha_num:ascii']])['token'];
-        $csv = Cache::pull($this->key($brand, $token));
-        if (! is_string($csv) || ! hash_equals(substr($token, 32), hash('sha256', $csv))) {
+        $payload = Cache::pull($this->key($brand, $token));
+        if (! is_string($payload) || ! hash_equals(substr($token, 32), hash('sha256', $payload)) || ! str_starts_with($payload, '[')) {
             throw ValidationException::withMessages(['token' => __('statamic-products::csv.expired')]);
         }
 
-        $report = $import->run($csv, $brand, true, (string) auth()->id());
+        [$encoded, $stocks] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
+        $report = $import->run(base64_decode($encoded), $brand, true, (string) auth()->id(), $stocks);
         if (! $request->header('X-Inertia')) {
             return response()->json($report);
         }

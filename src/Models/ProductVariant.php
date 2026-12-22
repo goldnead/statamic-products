@@ -97,7 +97,8 @@ class ProductVariant extends Model
     public function toCatalogueEntry(): array
     {
         $product = $this->product;
-        $suffix = ' ('.mb_substr($this->label($product), 0, 187).')';
+        $label = $this->label($product);
+        $suffix = $label === '' ? '' : ' ('.mb_substr($label, 0, 187).')';
 
         return [
             'handle' => $this->sku,

@@ -34,7 +34,7 @@ final class ProductCsv
             }
             foreach ($product->variants->isEmpty() ? [null] : $product->variants as $variant) {
                 $row = self::row($product, $variant);
-                fputcsv($stream, array_map(fn ($key) => self::escape($row[$key] ?? ''), self::HEADER), ';', '"', '', "\r\n");
+                fputcsv($stream, array_map(fn ($key) => $key === 'stock_exported' && $row[$key] === null ? 'NULL' : self::escape($row[$key] ?? '', $key), self::HEADER), ';', '"', '', "\r\n");
             }
         }
         rewind($stream);
@@ -66,25 +66,45 @@ final class ProductCsv
         return $row;
     }
 
+    /** Compare supplied cells in the same units as the parsed import. */
+    public static function differences(Product $product, ?ProductVariant $variant, array $row): array
+    {
+        $current = self::row($product, $variant);
+        $current['price'] = $product->amount_cent;
+        $current['variant_price'] = $variant?->amount_cent;
+        unset($row['stock_exported']);
+        foreach ($row as $key => $value) {
+            $stored = $current[$key] ?? null;
+            if (is_bool($stored)) {
+                $stored = (int) $stored;
+            }
+            if ($stored === null ? $value === null : (string) $stored === (string) $value && $value !== null) {
+                unset($row[$key]);
+            }
+        }
+
+        return $row;
+    }
+
     public static function price(?int $cent): ?string
     {
         return $cent === null ? null : sprintf('%d,%02d', intdiv($cent, 100), $cent % 100);
     }
 
-    private static function escape(mixed $value): string
+    private static function escape(mixed $value, string $key): string
     {
         $text = is_bool($value) ? (string) (int) $value : (string) $value;
 
-        return $text === 'NULL' || preg_match("/^['=+@\\t\\r-]/", $text) ? "'".$text : $text;
+        return (in_array($key, ['handle', 'sku'], true) && is_numeric($text)) || $text === 'NULL' || preg_match("/^['=+@\\t\\r-]/", $text) ? "'".$text : $text;
     }
 
-    private static function decode(string $value): ?string
+    private static function decode(string $value, string $key): ?string
     {
         if ($value === 'NULL') {
             return null;
         }
 
-        return $value === "'NULL" || preg_match("/^'['=+@\\t\\r-]/", $value) ? substr($value, 1) : $value;
+        return (in_array($key, ['handle', 'sku'], true) && str_starts_with($value, "'") && is_numeric(substr($value, 1))) || $value === "'NULL" || preg_match("/^'['=+@\\t\\r-]/", $value) ? substr($value, 1) : $value;
     }
 
     /** Yield sparse records. An absent key means keep, a null value means clear. */
@@ -101,8 +121,12 @@ final class ProductCsv
         if (! mb_check_encoding($csv, 'UTF-8') || str_contains($csv, "\0")) {
             throw ValidationException::withMessages([1 => __('statamic-products::csv.format')]);
         }
+        $directive = preg_match('/^sep=([;,\t])(?:\r\n?|\n)/i', $csv, $matches);
+        if ($directive) {
+            $csv = substr($csv, strlen($matches[0]));
+        }
         $first = substr($csv, 0, strcspn($csv, "\r\n"));
-        $separator = $first[strcspn($first, ";,\t")] ?? ';';
+        $separator = $matches[1] ?? $first[strcspn($first, ";,\t")] ?? ';';
         $header = str_getcsv($first, $separator, '"', '');
         if (! in_array('handle', $header, true) || array_diff($header, self::HEADER) || count(array_unique($header)) !== count($header)) {
             throw ValidationException::withMessages([1 => __('statamic-products::csv.format')]);
@@ -111,8 +135,8 @@ final class ProductCsv
         // Consume a whole quoted cell, including embedded newlines. Refuse unclosed quotes.
         $pattern = '/\G(?:"((?:[^"]++|"")*+)"|([^"'.$separator.'\r\n]*+))(['.$separator.']|\r\n?|\n|\z)/';
         $offset = strlen($first) + (str_starts_with(substr($csv, strlen($first), 2), "\r\n") ? 2 : 1);
-        for ($line = 2; $offset < strlen($csv); $line++) {
-            if ($line > 5001) {
+        for ($line = 2 + $directive; $offset < strlen($csv); $line++) {
+            if ($line > 5001 + $directive) {
                 throw ValidationException::withMessages([$line => __('statamic-products::csv.limit')]);
             }
             $cells = [];
@@ -131,7 +155,13 @@ final class ProductCsv
 
                 continue;
             }
-            yield $line => array_map(self::decode(...), array_filter(array_combine($header, $cells), fn ($value) => $value !== ''));
+            $record = [];
+            foreach ($header as $i => $key) {
+                if ($cells[$i] !== '') {
+                    $record[$key] = self::decode($cells[$i], $key);
+                }
+            }
+            yield $line => $record;
         }
     }
 }

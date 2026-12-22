@@ -31,11 +31,12 @@ empty one.
 ## CSV
 
 In **Utilities → Products**, use **Export CSV** to download the current brand's catalogue.
-In Excel, import identifiers as text to preserve leading zeroes. Save the edited file as CSV,
+Numeric handles and SKUs (including scientific notation) are prefixed with an apostrophe
+for Excel. Import removes this prefix. Save the edited file as CSV,
 choose **Import CSV**, review the old and new values, then **Apply**. Counts include both
 products and variants. A preview belongs to the current user and brand for 30 minutes.
 Apply reads the cached file once, checks its hash and validates it again under database locks.
-Any error cancels the entire import. The cache must support entries up to 2 MB.
+Any error cancels the entire import. Allow cache space for the base64-encoded file and the stock snapshot (up to 4 MB per preview).
 
 The same workflow is available from the application directory.
 
@@ -48,7 +49,8 @@ php8.3 artisan products:import products.csv
 In multi-brand mode add `--brand=handle` or `--brand=123` to each command.
 Single-brand mode uses brand ID 0. Imports accept up to 5,000 data records and 2 MB.
 Exports use UTF-8 with BOM, semicolons and decimal commas. Imports also accept Windows-1252,
-tabs, comma delimiters and decimal points. Quote decimal commas in comma-delimited files.
+tabs, comma delimiters and decimal points. An optional first line starting with `sep=`
+sets the delimiter to a semicolon, comma or tab. Quote decimal commas in comma-delimited files.
 Use 0 or 1 for booleans. Prices have at most two decimal places and no grouping separators.
 
 ```csv
@@ -66,12 +68,16 @@ handle;name;type;price;currency;digital;tax_class;price_bound;active;option1_nam
   Adding values requires the complete resulting grid including any existing rows.
   Sold or reserved variants retain their combination. Only variants have a stock threshold.
 - Keep `stock_exported` untouched. If stock still equals this snapshot, a later sale is preserved.
-  Changing stock against an outdated snapshot fails. Without a snapshot the import can set
-  stock directly. Stock can never fall below held units.
-- Subscriptions and instalments with an interval, types requiring a reference, and products
-  with more than three axes are export only. The export warns about these products and shows
-  up to three axes. Remove their rows before importing. New physical products require GPSR
-  details just like the product form.
+  Unlimited stock is exported as `NULL` in this column. Changing stock against an outdated
+  snapshot fails. The control panel also checks stock against the preview, even without
+  this column. Stock can never fall below held units.
+- A complete, unchanged export can be imported again. The export warns about subscriptions,
+  instalments and types requiring a reference. For these products only `name`, `price` and
+  `active` may change, subject to the product form rules. Products with more than three
+  axes show only the first three and must stay unchanged. New physical products require
+  GPSR details just like the product form.
+- Handles and SKUs in `statamic-payments.products` take precedence at checkout.
+  Matching records can stay in the file unchanged. Creating or editing them fails.
 
 A partial price update can be as small as this.
 

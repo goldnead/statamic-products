@@ -18,11 +18,11 @@ final class ProductImport
 {
     public function __construct(private ProductValidation $rules, private Inventory $inventory) {}
 
-    public function run(string $csv, int $brand, bool $apply = false, string $user = 'cli'): array
+    public function run(string $csv, int $brand, bool $apply = false, string $user = 'cli', ?array &$stocks = null): array
     {
         [$groups, $errors] = $this->parse($csv);
         try {
-            return DB::transaction(function () use ($groups, $errors, $brand, $apply, $user) {
+            return DB::transaction(function () use ($groups, $errors, $brand, $apply, $user, &$stocks) {
                 $plan = [];
                 $counts = ['new' => 0, 'changed' => 0, 'unchanged' => 0];
                 $changes = [];
@@ -30,19 +30,26 @@ final class ProductImport
                 foreach ($groups as $rows) {
                     $line = array_key_first($rows);
                     try {
-                        $items = $this->prepare($rows, $brand, $line, $errors);
+                        $items = $this->prepare($rows, $brand, $line, $errors, $apply, $stocks);
                         foreach ($items as [$item, $number]) {
                             if (! $item->isDirty()) {
                                 $counts['unchanged']++;
 
                                 continue;
                             }
+                            if (array_key_exists($item->handle ?? $item->sku, (array) config('statamic-payments.products', []))) {
+                                $errors[$number][] = __('statamic-products::csv.taken');
+
+                                continue;
+                            }
                             $counts[$item->exists ? 'changed' : 'new']++;
-                            $plan[] = [$item, $number];
+                            if ($apply) {
+                                $plan[] = [$item, $number];
+                            }
                             $changes[] = $this->change($item, $number);
                         }
                     } catch (ValidationException $e) {
-                        $errors[$line] = Arr::flatten($e->errors());
+                        $errors[$line] = [...($errors[$line] ?? []), ...Arr::flatten($e->errors())];
                     }
                 }
                 if ($apply && ! $errors) {
@@ -122,7 +129,7 @@ final class ProductImport
                     }
                     $groups[$row['handle']][$line] = $row;
                 } catch (ValidationException $e) {
-                    $errors[$line] = Arr::flatten($e->errors());
+                    $errors[$line] = [...($errors[$line] ?? []), ...Arr::flatten($e->errors())];
                 }
             }
         } catch (ValidationException $e) {
@@ -140,48 +147,91 @@ final class ProductImport
     }
 
     /** @param array<int,array<string,mixed>> $rows */
-    private function prepare(array $rows, int $brand, int &$line, array &$errors): array
+    private function prepare(array $rows, int $brand, int &$line, array &$errors, bool $apply, ?array &$stocks): array
     {
         $first = $line;
         $handle = $rows[$first]['handle'];
-        $product = Product::where('handle', $handle)->lockForUpdate()->first() ?? new Product(['brand_id' => $brand]);
+        $product = Product::where('handle', $handle)->when($apply, fn ($q) => $q->lockForUpdate())->first() ?? new Product(['brand_id' => $brand]);
         if ($product->brand_id !== $brand || (! $product->exists && ProductVariant::where('sku', $handle)->exists())) {
             $this->fail('taken');
         }
-        if (ProductCsv::restricted($product)) {
-            $this->fail('restricted');
-        }
-        $variants = $product->exists ? $product->variants()->orderBy('id')->lockForUpdate()->get() : collect();
-        $product->setRelation('variants', $variants);
-        $existing = $variants->where('retired', false)->keyBy('sku');
+        $simple = ! isset($rows[$first]['sku']);
+        $variants = $product->variants()->where('retired', false);
+        $existing = ! $simple && $product->exists
+            ? $variants->orderBy('id')->when($apply, fn ($q) => $q->lockForUpdate())->get()->keyBy('sku')
+            : collect();
+        $restricted = ProductCsv::restricted($product);
+        $allowed = count($product->options ?? []) > 3 ? [] : ['name', 'price', 'active'];
+        $unchanged = $product->exists;
+        $items = [[$product, $first]];
         $fields = [];
         $keys = [...ProductCsv::PRODUCT, ...ProductCsv::GPSR];
         foreach ($rows as $line => $row) {
             foreach (Arr::only($row, $keys) as $key => $value) {
                 if (array_key_exists($key, $fields) && $fields[$key] !== $value) {
-                    $this->fail('conflict');
+                    $errors[$line][] = __('statamic-products::csv.conflict');
+
+                    continue;
                 }
                 $fields[$key] = $value;
             }
+            $variant = $existing->get($row['sku'] ?? '');
+            $item = isset($row['sku']) ? $variant : $product;
+            if ($stocks !== null && array_key_exists('stock', $row)) {
+                $id = $row['sku'] ?? $handle;
+                if (! $apply) {
+                    $stocks[$id] = $item?->stock;
+                } elseif ($item && array_key_exists($id, $stocks) && $item->stock !== $stocks[$id]
+                    && (string) $item->stock !== (string) $row['stock']
+                    && ! array_key_exists('stock_exported', $row)) {
+                    $errors[$line][] = __('statamic-products::csv.stale');
+                }
+            }
+            if (! $product->exists || (! $simple && ! $variant) || ($simple && isset($row['sku']))) {
+                if ($restricted) {
+                    $this->fail('restricted');
+                }
+                $unchanged = false;
+
+                continue;
+            }
+            $diff = ProductCsv::differences($product, $variant, $row);
+            if ($restricted && Arr::except($diff, $allowed)) {
+                $this->fail('restricted');
+            }
+            if ($diff || (array_key_exists('stock_exported', $row) && array_key_exists('stock', $row) && $row['stock'] !== $row['stock_exported'])) {
+                $unchanged = false;
+            }
+            if ($variant) {
+                $items[] = [$variant, $line];
+            }
         }
         $line = $first;
+        if ($simple && count($rows) > 1) {
+            $this->fail('format');
+        }
+        if ($unchanged) {
+            return $items;
+        }
+        if ($restricted) {
+            $fields = Arr::only($fields, $allowed);
+        }
         if (array_key_exists('price', $fields)) {
             $fields['amount_cent'] = $fields['price'];
         }
         if (in_array($fields['type'] ?? null, Product::typesNeedingRef(), true)) {
             $this->fail('restricted');
         }
-        $simple = ! isset($rows[$first]['sku']);
-        if ($simple) {
-            if (count($rows) > 1 || array_intersect_key($rows[$first], array_flip(['variant_price', 'variant_active', 'stock_threshold', 'option1_name', 'option1_value', 'option2_name', 'option2_value', 'option3_name', 'option3_value']))) {
+        if ($simple && ! $restricted) {
+            if (array_intersect_key($rows[$first], array_flip(['variant_price', 'variant_active', 'stock_threshold', 'option1_name', 'option1_value', 'option2_name', 'option2_value', 'option3_name', 'option3_value']))) {
                 $this->fail('format');
             }
-            if ($existing->isNotEmpty() && array_key_exists('stock', $rows[$first])) {
+            if ($product->exists && array_key_exists('stock', $rows[$first]) && $variants->exists()) {
                 $this->fail('format');
             }
             $fields += $this->stock($rows[$first], $product);
         }
-        $input = $fields + ($product->exists ? $product->only([...$keys, 'amount_cent']) : ['active' => true]);
+        $input = $fields + ($product->exists ? $product->only([...$keys, 'amount_cent', 'ref']) : ['active' => true]);
         $data = $this->rules->validated(Request::create('/', 'POST', $input), $product->exists ? $product : null);
         // Form normalization must never rewrite an omitted CSV field.
         if ($product->exists) {
@@ -189,11 +239,12 @@ final class ProductImport
             if (isset($fields['type']) && $fields['type'] !== $product->type) {
                 $explicit[] = 'digital';
             }
-            if (isset($fields['gpsr_outside_eu']) && (bool) $fields['gpsr_outside_eu'] !== $product->gpsr_outside_eu) {
+            $outsideChanged = isset($fields['gpsr_outside_eu']) && (bool) $fields['gpsr_outside_eu'] !== $product->gpsr_outside_eu;
+            if ($outsideChanged) {
                 $explicit[] = 'gpsr_eu_responsible';
             }
             $data = Arr::only($data, $explicit);
-            foreach (['currency', 'gpsr_eu_responsible'] as $key) {
+            foreach ($outsideChanged ? ['currency'] : ['currency', 'gpsr_eu_responsible'] as $key) {
                 if (array_key_exists($key, $fields) && $fields[$key] === $product->getAttribute($key)) {
                     unset($data[$key]);
                 }
@@ -201,12 +252,11 @@ final class ProductImport
         }
         $product->fill($data);
         $this->rules->checkReservedStock($product, 'stock');
-        $items = [[$product, $first]];
-        if ($simple) {
+        if ($simple || $restricted) {
             return $items;
         }
 
-        return $this->prepareVariants($product, $existing, $items, $rows, $line, $errors);
+        return $this->prepareVariants($product, $existing, [[$product, $first]], $rows, $line, $errors);
     }
 
     /** @param array<int,array<string,mixed>> $rows */
@@ -268,7 +318,7 @@ final class ProductImport
                 $matrix[$sku] = $options;
                 $items[] = [$variant, $line];
             } catch (ValidationException $e) {
-                $errors[$line] = Arr::flatten($e->errors());
+                $errors[$line] = [...($errors[$line] ?? []), ...Arr::flatten($e->errors())];
             }
         }
         if (count($items) !== count($rows) + 1) {
