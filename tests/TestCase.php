@@ -38,13 +38,25 @@ abstract class TestCase extends AddonTestCase
     {
         parent::setUp();
 
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
-        $this->loadMigrationsFrom(__DIR__.'/../vendor/goldnead/statamic-payments/database/migrations');
-
         // The fake is the point, not a convenience: a test that needs the
         // network is a test that gets skipped.
         $this->gateway = new FakeGateway;
         $this->app->instance(PaymentGateway::class, $this->gateway);
+    }
+
+    /**
+     * The addon's own tables and those of the payments sibling.
+     *
+     * This hook, not setUp(), on purpose: a loadMigrationsFrom() call made
+     * after parent::setUp() sees the database already set up, migrates the
+     * paths on top and rolls them back in tearDown, which makes every test pay
+     * for a full migration. Here they join the migration the test bed runs
+     * anyway.
+     */
+    protected function defineDatabaseMigrations(): void
+    {
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadMigrationsFrom(__DIR__.'/../vendor/goldnead/statamic-payments/database/migrations');
     }
 
     /**
